@@ -101,7 +101,7 @@ func (c *NativeClient) Candidate(id string, contextWindow int) (FallbackCandidat
 	if maxTokens <= 0 {
 		maxTokens = 16384
 	}
-	model, err := json.Marshal(map[string]any{"id": id, "name": id, "agentrayProviderId": c.spec.SessionScope, "provider": c.provider, "api": c.api, "baseUrl": c.endpoint, "contextWindow": contextWindow, "maxTokens": maxTokens, "reasoning": true, "thinkingLevelMap": hostThinkingLevels, "input": []string{"text", "image"}, "cost": listCost(c.provider, id), "compat": c.compat})
+	model, err := json.Marshal(map[string]any{"id": id, "name": id, "agentrayProviderId": c.spec.SessionScope, "provider": c.provider, "api": c.api, "baseUrl": c.endpoint, "contextWindow": contextWindow, "maxTokens": maxTokens, "reasoning": true, "thinkingLevelMap": thinkingLevelsFor(c.provider, c.endpoint, id), "input": []string{"text", "image"}, "cost": listCost(c.provider, id), "compat": c.compat})
 	if err != nil {
 		return FallbackCandidate{}, err
 	}
@@ -125,6 +125,23 @@ func (c *NativeClient) Candidate(id string, contextWindow int) (FallbackCandidat
 // as it already decides that the model reasons; a level the model refuses is
 // dropped by the provider session as before.
 var hostThinkingLevels = map[string]string{"xhigh": "xhigh", "max": "max"}
+
+// thinkingLevelsFor adds how a model is told not to reason when it reasons
+// unless told. DeepSeek behind an OpenCode gateway speaks the OpenAI format,
+// which sends nothing for "off", so the model reasoned anyway: a bounded
+// auxiliary call (memory consolidation's 2048 tokens) spent its whole budget
+// thinking and returned no answer. The gateway honors reasoning_effort "none"
+// (and thinking disabled); "minimal" and enable_thinking are ignored
+// (measured 2026-12-09).
+func thinkingLevelsFor(provider, endpoint, id string) map[string]string {
+	gateway := strings.HasPrefix(provider, "opencode") || strings.Contains(endpoint, "opencode.ai")
+	if !gateway || !strings.HasPrefix(strings.ToLower(id), "deepseek") {
+		return hostThinkingLevels
+	}
+	levels := maps.Clone(hostThinkingLevels)
+	levels["off"] = "none"
+	return levels
+}
 
 func isOpenAIAPI(endpoint string) bool {
 	u, err := url.Parse(endpoint)
