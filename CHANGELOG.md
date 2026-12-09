@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.6 — 2026-12-09
+
+Baseline: v0.4.5. No breaking API change.
 
 - **DeepSeek behind an OpenCode gateway stops reasoning when told "off".** The OpenAI format sends nothing for "off", and DeepSeek reasons unless told otherwise, so a bounded auxiliary call (memory consolidation, 2048 tokens) spent its whole budget thinking and returned no answer: on Soot's hub every flash-tier memory pass failed. A native candidate for a `deepseek*` model on `opencode*` (or an `opencode.ai` endpoint) maps "off" to `reasoning_effort: "none"`, which the gateway honors; levels are sent as before, and other models are unchanged.
 
