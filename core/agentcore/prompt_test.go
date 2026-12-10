@@ -341,8 +341,9 @@ func TestResponseFormattingIsTheHostsChoice(t *testing.T) {
 		formatting string
 		want, not  []string
 	}{
-		{"", []string{"# Response formatting", "```chart", "markdown table"}, nil},
-		{MarkdownResponseFormatting, []string{"# Response formatting", "markdown table", "Do not wrap the whole reply"}, []string{"```chart", "pie"}},
+		// The library's own text names no host's domain: every agent gets it.
+		{"", []string{"# Response formatting", "```chart", "markdown table"}, []string{"novel"}},
+		{MarkdownResponseFormatting, []string{"# Response formatting", "markdown table", "Do not wrap the whole reply"}, []string{"```chart", "pie", "novel"}},
 		{NoResponseFormatting, nil, []string{"# Response formatting"}},
 		{"# Output\nPlain text only.", []string{"# Output\nPlain text only."}, []string{"# Response formatting"}},
 	}

@@ -111,7 +111,7 @@ func containment(a, b map[string]struct{}) float64 {
 // fenced code, pipe tables — plus real charts from a ```chart code fence
 // carrying a JSON spec (drawn with the same ECharts engine as the dashboard).
 // Telling the agent this makes its data answers scannable (a table of top
-// novels beats a run-on sentence, a trend line beats a wall of numbers)
+// items beats a run-on sentence, a trend line beats a wall of numbers)
 // instead of one flat paragraph. Users can extend or override this via their
 // AGENTS.md, which is injected above as "Mission & Context".
 const DefaultResponseFormatting = markdownFormattingHead + chartFormatting + markdownFormattingTail
@@ -126,7 +126,7 @@ const markdownFormattingHead = `# Response formatting
 Your replies render as GitHub-flavored markdown. Use it to make data easy to scan:
 - Lead with a one-line **key takeaway**, then supporting detail.
 - Use ## / ### headings to structure longer answers.
-- When you present rows of data (top pages, novels, channels, funnel steps), use a markdown table with a header row, not a run-on sentence or a bare list.
+- When you present rows of data (top pages, products, channels, funnel steps), use a markdown table with a header row, not a run-on sentence or a bare list.
 - Use **bold** for the numbers and names that matter.
 `
 
