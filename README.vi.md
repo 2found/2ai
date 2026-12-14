@@ -53,6 +53,7 @@ pin phiên bản đó khi triển khai. Import các package như
 | `core/telemetry`, `core/telemetry/export`, `feature/telemetry/llm` | Ghi span và trace model đã kết thúc | [Telemetry](core/telemetry/README.md) |
 | `feature/credential` | Vault trong bộ nhớ và tham chiếu secret | `go doc ./feature/credential` |
 | `feature/sandbox` | File, shell, HTTP và công cụ thực thi do host cấp | `go doc ./feature/sandbox` |
+| `feature/sandbox/osbox` | Backend sandbox của hệ điều hành: Seatbelt trên macOS, bubblewrap trên Linux, danh sách host được ra mạng | `go doc ./feature/sandbox/osbox` |
 | `core/jsonjs` | JSON không mất dữ liệu và identity của value | `go doc ./core/jsonjs` |
 | `compose/preset` | Bộ plugin mặc định trong một lời gọi | [Preset](compose/preset/README.md) |
 | `test/agentcore` | Fixture native session cho test của ứng dụng | `go doc ./test/agentcore` |
@@ -77,7 +78,9 @@ lịch chạy, pack và app của Soot.
   host cung cấp đích được phép và callback thực thi, skill cung cấp kiến thức
   chuyên môn. Không cần agent điều phối riêng hay vòng lặp model thứ hai.
 - Host giải credential và cấp quyền tool. Cài capability không tự cấp quyền.
-  Thư mục workspace không tạo môi trường cách ly hệ điều hành.
+  Thư mục workspace không tạo môi trường cách ly hệ điều hành;
+  `feature/sandbox/osbox` thì có, và binary của host phải gọi
+  `osbox.MaybeRunHelper()` ngay đầu `main`.
 - Checkpoint native và identity của value có quy tắc sở hữu. Đọc tài liệu
   package trước khi sao chép state hoặc xử lý event đồng thời.
 
@@ -98,7 +101,8 @@ Kiểm tra thông thường dùng fixture ghi sẵn, provider giả lập và HT
 Cài Node.js 22.15+ và Python 3 để chạy test eval tùy chọn của sandbox;
 bản thân thư viện Go không phụ thuộc JavaScript runtime.
 Test gọi provider thật hoặc Docker bị bỏ qua khi chưa cung cấp điều kiện chạy
-rõ ràng. Suite kiểm tra lỗi, cancellation, quyền, usage khi retry và concurrency.
+rõ ràng. Bộ test sandbox hệ điều hành chạy thẳng trên macOS; trên Linux nó cần
+bubblewrap, và `scripts/sandboxtest/run.sh` chạy nó trong container. Suite kiểm tra lỗi, cancellation, quyền, usage khi retry và concurrency.
 Không cần checkout repo bên cạnh hay `replace` local. Khi sửa nhiều repo cùng
 lúc, dùng Go workspace không commit.
 

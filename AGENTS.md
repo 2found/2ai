@@ -21,7 +21,7 @@ and fails on a Go package directory outside them and `examples/`.
 - `core/agentcore/host/`: reusable host checkpoint and policy utilities.
 - `core/agentcore/`: composition and governed tool dispatch; `feature/plugins/` extends it.
 - `core/telemetry/`: spans and export; `feature/telemetry/llm/`: LLM records.
-- `feature/credential/`, `feature/sandbox/`: host-bound vault and execution tools.
+- `feature/credential/`, `feature/sandbox/`: host-bound vault and execution tools; `feature/sandbox/osbox/` is the OS sandbox backend (Seatbelt, bubblewrap). Host names (runtime dir, ports variable, git identity, allow hint) come in as `osbox.Options`; never write a product's name into it.
 - `core/jsonjs/`: shared lossless JSON values.
 - `compose/preset/`: the default plugin set.
 - `test/agentcore/`, `test/telemetry/`: fixtures and conformance cases for consumers; `test/integration/`: black-box suite.
@@ -31,7 +31,9 @@ AI must not import AgentCore in production. The engine must not import plugins,
 application policy or launch a runtime subprocess. Plugins do not import each
 other; `compose/preset` assembles them. Applications own credentials,
 grants, durable stores, pricing and tenant identity. Do not add product routes,
-SQL stores or a competing agent loop here. A workspace is not an OS sandbox.
+SQL stores or a competing agent loop here. A workspace is not an OS sandbox;
+`feature/sandbox/osbox` is one, and it keeps no durable record of its own
+(the host stores refusals it is told about through `Options.OnDenied`).
 
 ## Verify
 

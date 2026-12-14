@@ -53,6 +53,7 @@ keep deployments pinned to that version. Import packages such as
 | `core/telemetry`, `core/telemetry/export`, `feature/telemetry/llm` | Span recording and settled model traces | [Telemetry](core/telemetry/README.md) |
 | `feature/credential` | In-memory host vault and secret references | `go doc ./feature/credential` |
 | `feature/sandbox` | Host-bound file, shell, HTTP and execution tools | `go doc ./feature/sandbox` |
+| `feature/sandbox/osbox` | OS sandbox backend: Seatbelt on macOS, bubblewrap on Linux, egress allowlist | `go doc ./feature/sandbox/osbox` |
 | `core/jsonjs` | Lossless JSON and shared value identity | `go doc ./core/jsonjs` |
 | `compose/preset` | The default plugin set in one call | [Preset](compose/preset/README.md) |
 | `test/agentcore` | Native session fixtures for consumer tests | `go doc ./test/agentcore` |
@@ -77,7 +78,9 @@ schedules, packs and app.
   hosts supply authorized destinations and callbacks, and skills supply domain
   knowledge. No separate orchestrator agent or model loop is required.
 - Hosts resolve credentials and grant tools. Installing a capability does not
-  grant permission. A workspace directory does not provide OS isolation.
+  grant permission. A workspace directory does not provide OS isolation;
+  `feature/sandbox/osbox` does, and the host binary must call
+  `osbox.MaybeRunHelper()` first thing in `main`.
 - Native checkpoints and live value identity have ownership rules. Read package
   documentation before copying state or handling events concurrently.
 
@@ -105,7 +108,8 @@ Ordinary checks use recorded fixtures, scripted providers and local HTTP
 servers. Install Node.js 22.15+ and Python 3 to exercise the optional sandbox
 eval tests; the Go library itself has no JavaScript runtime dependency.
 Live provider and Docker tests skip unless their prerequisites are
-explicitly supplied. The suite covers failure, cancellation, permissions,
+explicitly supplied. The OS sandbox suite runs on macOS as is; on Linux it
+needs bubblewrap, and `scripts/sandboxtest/run.sh` runs it in a container. The suite covers failure, cancellation, permissions,
 retry accounting and concurrency. No sibling checkout or local `replace` is
 required. For coordinated development, use an uncommitted Go workspace.
 

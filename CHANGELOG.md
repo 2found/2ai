@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.7 — 2026-12-14
+
+Baseline: v0.4.6. No breaking API change; `feature/sandbox/osbox` is new.
+
+- **The OS sandbox backend moves into 2ai: `feature/sandbox/osbox`.** Soot's "os" execution sandbox (Seatbelt through `sandbox-exec` on macOS, bubblewrap on Linux) implements `agentcore.ProcessSandbox` and `agentcore.HostPathSandbox`, so the `feature/sandbox` tools run in it unchanged. A command reads system and toolchain trees, its workspace and a private tmp; writes the workspace (minus the host's runtime dir and `.git/hooks`, `.git/config`, a `.git` file) and any `WriteAllow` folder; gets no host environment; reaches the network only through a per-call egress proxy that admits the call's allowlist (`Allowlist`, suffix match, loopback and private addresses only by an exact entry); and runs under CPU, file-size, process and memory limits with a deadline that kills the whole process tree, on macOS also what left the group (`ReapOrphans`). Local servers get reserved loopback ports (a network namespace of their own on Linux). When the backend cannot run, the call fails with what to fix; nothing falls back to the host. The host binary calls `osbox.MaybeRunHelper()` first thing in `main` (it is re-executed as the helper that applies the limits). Product names are `Options`, with neutral defaults: `RuntimeDir` (none), `PortsEnv` (`SANDBOX_PORTS`), `GitName`/`GitEmail` (`Sandbox <sandbox@localhost>`), `AllowHint` (appended to every egress refusal). The package keeps no durable record: `OnDenied` tells the host which hosts were refused. `scripts/sandboxtest/run.sh` runs the suite on Linux in a container, as an ordinary user and as root.
+- **The default response formatting names no host's domain.** `DefaultResponseFormatting` gave "novels" as an example of rows to tabulate; it now says "products" and "items".
+
 ## 0.4.6 — 2026-12-09
 
 Baseline: v0.4.5. No breaking API change.
