@@ -58,8 +58,36 @@ func sharedNetTools() (string, string) {
 
 // sharesNetwork reports whether calls can share a workspace's namespace.
 func sharesNetwork() bool {
-	u, _ := sharedNetTools()
-	return u != ""
+	netProbe.once.Do(func() { netProbe.ok = probeSharedNet() })
+	return netProbe.ok
+}
+
+var netProbe struct {
+	once sync.Once
+	ok   bool
+}
+
+// probeSharedNet starts one holder and stops it. Having unshare and nsenter
+// is not enough: a host can let a process make a user namespace yet deny it
+// the capability to bring loopback up inside (Ubuntu 24.04's AppArmor
+// default for unprivileged user namespaces). There every call falls back to
+// a namespace of its own, so a workspace's servers must not be promised.
+func probeSharedNet() bool {
+	unshare, _ := sharedNetTools()
+	if unshare == "" {
+		return false
+	}
+	helper, err := helperPath()
+	if err != nil {
+		return false
+	}
+	h, err := startHolder(unshare, helper)
+	if err != nil {
+		return false
+	}
+	_ = h.cmd.Process.Kill()
+	<-h.dead
+	return true
 }
 
 // maxHolders bounds the namespaces held at once (two processes each); past
