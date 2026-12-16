@@ -3,11 +3,8 @@ package ai
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -102,20 +99,6 @@ func devinNormalizeSessionToken(token string) string {
 		return token
 	}
 	return devinSessionPrefix + token
-}
-
-// devinCascadeID returns the thread id shared by every call in one turn. It
-// comes from the caller's session identity when present so a resumed
-// conversation keeps threading.
-func (p *DevinProvider) cascadeID(req protocol.ChatRequest) string {
-	if id := strings.TrimSpace(req.SessionID); id != "" {
-		return id
-	}
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("cascade-%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b[:])
 }
 
 // Stream adapts the native Devin event stream onto the neutral ChatDelta

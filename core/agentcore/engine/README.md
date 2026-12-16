@@ -70,19 +70,11 @@ and credential binding. Summaries use their own tier and no executable tools.
 - Gemini: native OpenAI-compatible API using the configured Google endpoint.
 
 Other existing Go adapters remain where callers still use them; expanding the
-Pi provider catalog is outside this completion scope. The server always uses the native engine; the runtime-selection environment
-flag and legacy execution branch have been removed. Native history is revision-checked; legacy
-history requires an explicit migration or a fresh conversation.
+Pi provider catalog is outside this completion scope.
 
 ## Verification and provenance
 
-```sh
-go test -race ./...
-go vet ./...
-go run ./examples/scripted
-```
-
-The ordinary Go suite includes the former `pi_native` integration contracts.
+Run the checks listed in [AGENTS.md](../../../AGENTS.md#verify). The ordinary Go suite includes the former `pi_native` integration contracts.
 Recorded JSON fixtures cover agent/loop behavior, transcript and reference
 semantics, validation, provider events, telemetry and host callbacks. HTTP
 and runner tests cover credentials, tools, children, summaries, errors,

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/2found/2ai/core/jsonjs"
 	whatwg "github.com/nationallibraryofnorway/whatwg-url/url"
@@ -65,28 +64,4 @@ func oauthReadJSON(response *http.Response) (any, error) {
 		return nil, errors.New("Failed to parse JSON")
 	}
 	return jsonjs.DecodeValue(raw)
-}
-
-// The derived signal stays linked after fetch returns, as AbortSignal.any does.
-func oauthRequestTimeout(ctx context.Context, timeout time.Duration) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	name := "TimeoutError"
-	derived, cancel := context.WithTimeoutCause(ctx, timeout, &OAuthDiagnosticError{Name: &name, Message: "The operation timed out.", Code: 23})
-	context.AfterFunc(derived, cancel)
-	return derived
-}
-
-// OAuth object readers accept arrays and swallow body/JSON failures, matching
-// the device flows' typeof object guard. Other flows use oauthReadJSON directly.
-func oauthReadObjectJSON(response *http.Response) any {
-	value, err := oauthReadJSON(response)
-	if err == nil {
-		switch value.(type) {
-		case *Object, *Array:
-			return value
-		}
-	}
-	return nil
 }

@@ -33,20 +33,6 @@ type codexWebSocketCloseError struct {
 }
 
 func (e *codexWebSocketCloseError) Error() string { return e.message }
-func codexSocketEventError(raw json.RawMessage) error {
-	var event map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &event)
-	var message string
-	if json.Unmarshal(event["message"], &message) == nil && message != "" {
-		return errors.New(message)
-	}
-	var nested map[string]json.RawMessage
-	_ = json.Unmarshal(event["error"], &nested)
-	if json.Unmarshal(nested["message"], &message) == nil && message != "" {
-		return errors.New(message)
-	}
-	return errors.New("WebSocket error")
-}
 func codexSocketCloseError(raw json.RawMessage) error {
 	var event map[string]json.RawMessage
 	if json.Unmarshal(raw, &event) != nil || event == nil {

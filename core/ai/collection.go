@@ -149,26 +149,6 @@ func (c *Collection) Stream(ctx context.Context, req protocol.ChatRequest) (<-ch
 	return p.Stream(ctx, req)
 }
 
-// ChatOn sends the request to a specific registered provider (used when a
-// tier names both a provider id and a model, so an ID collision cannot
-// mis-route).
-func (c *Collection) ChatOn(ctx context.Context, providerID string, req protocol.ChatRequest) (protocol.ChatResponse, error) {
-	p, ok := c.Get(providerID)
-	if !ok {
-		return protocol.ChatResponse{}, fmt.Errorf("ai: unknown provider %q", providerID)
-	}
-	return p.Chat(ctx, req)
-}
-
-// StreamOn is Stream scoped to one registered provider.
-func (c *Collection) StreamOn(ctx context.Context, providerID string, req protocol.ChatRequest) (<-chan protocol.ChatDelta, error) {
-	p, ok := c.Get(providerID)
-	if !ok {
-		return nil, fmt.Errorf("ai: unknown provider %q", providerID)
-	}
-	return p.Stream(ctx, req)
-}
-
 func (c *Collection) Name() string        { return "collection" }
 func (c *Collection) SupportsTools() bool { return true }
 

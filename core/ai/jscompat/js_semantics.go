@@ -260,10 +260,3 @@ func LowerHeaderName(name string) string {
 	flush()
 	return result.String()
 }
-
-func ReadModelProperty(model any, key string) (any, error) {
-	if jsonjs.IsNullish(model) {
-		return nil, jsonjs.PropertyReadError(!jsonjs.IsUndefined(model), "model."+key)
-	}
-	return ReadProperty(model, key), nil
-}

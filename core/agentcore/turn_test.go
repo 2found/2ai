@@ -270,11 +270,6 @@ func TestRetryThenEscalate(t *testing.T) {
 	}
 }
 
-// nativeErrorMessage builds an assistant error event carrying the failure text.
-func nativeErrorMessage(text string, usage ai.Usage) *ai.Message {
-	return &ai.Message{Role: "assistant", StopReason: "error", Content: ai.BlockContent(), ErrorMessage: &text, Usage: &usage}
-}
-
 // Once a token reaches the sink, retrying would concatenate a second answer to
 // the first. The failed attempt also remains billable, so its partial usage must
 // survive on the errored RunResult.

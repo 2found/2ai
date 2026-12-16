@@ -84,35 +84,6 @@ func StreamSimplePiMessages(ctx context.Context, model *Object, transcript Trans
 	return StreamPiMessages(ctx, model, transcript, options)
 }
 
-// PiMessagesAPI is the concrete provider factory used by Radius and custom
-// providers. Request callbacks use the same signatures as the option fields.
-func PiMessagesAPI(defaults PiMessagesStreamOptions) *ProviderStreams {
-	call := func(ctx context.Context, model any, transcript TranscriptContext, values *Object) (*ProviderEventSource, error) {
-		object, ok := model.(*Object)
-		if !ok {
-			return nil, errors.New("pi-messages requires a model object")
-		}
-		options := defaults
-		options.Values = values
-		if callback, ok := jscompat.ReadProperty(values, "onPayload").(func(context.Context, any, *Object) (any, error)); ok {
-			options.OnPayload = callback
-		}
-		if callback, ok := jscompat.ReadProperty(values, "onResponse").(func(context.Context, CompletionsResponse, *Object) error); ok {
-			options.OnResponse = callback
-		}
-		if callback, ok := jscompat.ReadProperty(values, "onProviderStreamEvent").(func(context.Context, any, *Object) error); ok {
-			options.OnProviderStreamEvent = callback
-		}
-		return SourceFromAssistantStream(StreamPiMessages(ctx, object, transcript, options)), nil
-	}
-	implementation := &ProviderStreams{Stream: call, StreamSimple: call}
-	var now func() int64
-	if defaults.Now != nil {
-		now = func() int64 { return int64(defaults.Now()) }
-	}
-	return LazyAPI(func(context.Context) (*ProviderStreams, error) { return implementation, nil }, LazyAPICapabilities{}, now)
-}
-
 func producePiMessages(ctx context.Context, model *Object, transcript any, options PiMessagesStreamOptions, converter *piMessagesEventConverter, prepareErr error, yield func(*Object) error) {
 	callbackFailure := false
 	provider, _ := jscompat.ToPropertyKey(jscompat.ReadProperty(model, "provider"), make(map[*Array]bool))

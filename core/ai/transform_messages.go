@@ -23,13 +23,6 @@ func TransformMessages(messages []Message, model Model, normalize ToolCallIDNorm
 	return transformMessagesAt(messages, model, normalize, func() int64 { return time.Now().UnixMilli() })
 }
 
-// TransformMessageReferences retains Pi's message/model object identity and
-// shallow-copy boundaries, including edits made by the ID normalizer. Callers
-// must synchronize concurrent access to these shared objects.
-func TransformMessageReferences(messages []*Message, model *Model, normalize ToolCallIDNormalizer) []*Message {
-	return transformMessageReferencesAt(messages, model, normalize, func() int64 { return time.Now().UnixMilli() })
-}
-
 func transformMessagesAt(messages []Message, model Model, normalize ToolCallIDNormalizer, now func() int64) []Message {
 	refs := make([]*Message, len(messages))
 	for i := range messages {

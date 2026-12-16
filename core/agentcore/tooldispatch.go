@@ -24,11 +24,6 @@ import (
 // nowhere else — which is what makes the gate unskippable rather than
 // merely usually-called.
 
-// maxToolFailures is how many times in a row one tool may error within a single
-// run before the loop disables it for the remainder of that run (a per-run
-// circuit breaker). A successful execution resets the tool's counter.
-const maxToolFailures = 3
-
 // callTool executes a tool — streaming when an emit callback is supplied,
 // otherwise plain Run — inside panic recovery. A panicking tool is converted to
 // an error so one broken tool degrades to a normal error result instead of

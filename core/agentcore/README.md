@@ -193,7 +193,7 @@ Flat is not the same as unordered, though, and the distinction is where this
 package earns the choice. The layering is real — composition sits above the
 contracts, the contracts above the loop, the loop above the log — it is just
 carried by *file* rather than by folder, and by a rule about which direction
-job: `tooldispatch.go` is the trust boundary, `turn.go` is one turn against the
+job: `tooldispatch.go` is the trust boundary, the engine runs one turn against the
 model, `compose.go` is how an agent gets built. A file earns a split only when
 it starts needing "and" to describe a *boundary*, not a subject — the loop's
 own retry, schema validation, and idempotency stamps live inside the files that
@@ -234,7 +234,6 @@ cannot give one belongs in a plugin, or belongs nowhere.
 | file | why core |
 |---|---|
 | `run_policy.go` | Shared native-run ceiling messages and bookkeeping classification. |
-| [`turn.go`](turn.go) | **loop** — one turn against the model: capability shaping (including copy-on-write request-wide image budgets), `ProviderError` classification, same-rung retry, then escalation down the ladder, plus the streaming path. Retry lives with the loop, not in a provider, so failure behaviour cannot differ per vendor. That includes reading usage off the stream: a delta's `Usage` is a running total that may arrive at any point (Anthropic states input tokens before the first output token; OpenAI sends a usage-only chunk *after* the terminal one), so the turn keeps the newest non-zero value of each field rather than whatever rode `Done`. Getting it wrong is silent — the answer is still correct and only the number the budget gate meters on is zero. |
 | [`tooldispatch.go`](tooldispatch.go) | **loop** — one tool call end to end: lookup → prepare → validate → gate → execute → bound → trace. The trust boundary, applied in exactly one place so it is unskippable rather than usually-called. Also the two context stamps a call carries: the idempotency key derived from `(sessionID, toolCallID)` — stable across crash-resume because both already survive in the log — and the provider-assigned tool-call id a spawn tool derives the child's deterministic session from. |
 | [`result.go`](result.go) | **contract** — `RunResult`, `StreamEvent` and the event vocabulary, `ResultCard`. The loop's output side, which consumers render and plugins observe. (`ToolTrace` sits with the code that fills it, in `tooldispatch.go`.) |
 | [`background.go`](background.go) | **contract** — run-owned background launcher and progress observer shared by independent plugins, plus the job handle a scheduler binds to a job's context (`PublishJobOutput` for live output, `HandleJobMessages` for the job tool's op `send`, `BackgroundValues` for wrappers); no scheduler or task policy in core. |

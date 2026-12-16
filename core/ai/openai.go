@@ -781,12 +781,6 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, texts []string) ([][]float32
 	return out, nil
 }
 
-// encode maps the neutral protocol.ChatRequest onto the OpenAI wire format, honoring the
-// compat table.
-func (p *OpenAIProvider) encode(req protocol.ChatRequest) oaiRequest {
-	return p.encodeWithMaxTokenField(req, p.maxTokensField())
-}
-
 func (p *OpenAIProvider) maxTokensField() string {
 	if p.Compat.MaxTokensField == "max_completion_tokens" {
 		return "max_completion_tokens"

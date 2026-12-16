@@ -12,11 +12,6 @@ type codexProviderCallbackError struct{ cause error }
 func (e *codexProviderCallbackError) Error() string { return e.cause.Error() }
 func (e *codexProviderCallbackError) Unwrap() error { return e.cause }
 
-// processCodexWebSocket owns the lease through response conversion. Its caller
-// decides retries/fallback and publishes the final done/error event.
-func processCodexWebSocket(ctx context.Context, cache *codexSocketCache, session, account string, connect func(context.Context) (*codexSocket, error), body, rawModel json.RawMessage, acc *codexResponsesAccumulator, options CodexResponsesStreamOptions, idle time.Duration) (err error) {
-	return processCodexWebSocketStarted(ctx, cache, session, account, connect, body, rawModel, acc, options, idle, acc.start, nil)
-}
 func processCodexWebSocketStarted(ctx context.Context, cache *codexSocketCache, session, account string, connect func(context.Context) (*codexSocket, error), body, rawModel json.RawMessage, acc *codexResponsesAccumulator, options CodexResponsesStreamOptions, idle time.Duration, onStart func(), stats *codexTransportPolicy) (err error) {
 	lease, err := cache.acquire(ctx, session, account, connect)
 	if err != nil {

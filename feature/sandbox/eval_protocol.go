@@ -30,9 +30,6 @@ const (
 	// may carry. Pictures past it are named in the output, never dropped
 	// silently.
 	maxEvalImageBytes = 64 << 20
-	// maxEvalImageBase64 bounds one displayed picture (base64 characters); the
-	// runners enforce the same number.
-	maxEvalImageBase64 = 16 << 20
 	// maxEvalBridgeValue bounds the text a host tool call returns to the cell
 	// (with a note about its pictures, which go to the model instead). A larger
 	// result is refused, never cut: a cut JSON document or table would parse as

@@ -520,21 +520,6 @@ func TestTruncatedResponseNeverExecutesTools(t *testing.T) {
 	}
 }
 
-// TestTruncatedStopReasons covers the vendor-verbatim spellings the guard must
-// catch: OpenAI-wire "length", Anthropic's "max_tokens", Codex's "incomplete".
-func TestTruncatedStopReasons(t *testing.T) {
-	for _, reason := range []string{"length", "max_tokens", "incomplete"} {
-		if !isTruncatedStop(reason) {
-			t.Fatalf("stop reason %q must be recognized as truncated", reason)
-		}
-	}
-	for _, reason := range []string{"stop", "tool_calls", "error", "aborted", ""} {
-		if isTruncatedStop(reason) {
-			t.Fatalf("stop reason %q is not a truncation", reason)
-		}
-	}
-}
-
 // TestTruncatedFinalAnswerStillReturned verifies the guard only intercepts
 // tool calls: a length-stopped response with no calls is still the run's
 // answer (truncated text is better than none, and nothing unsafe can run).

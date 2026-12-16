@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestPiCodexWebSocketRequestOracle(t *testing.T) {
@@ -193,4 +194,8 @@ func TestCodexWebSocketCallbackPanicReleasesLease(t *testing.T) {
 	if !closed || len(cache.entries) != 0 || parser != nil {
 		t.Fatal("panic retained socket, cache entry or listener")
 	}
+}
+
+func processCodexWebSocket(ctx context.Context, cache *codexSocketCache, session, account string, connect func(context.Context) (*codexSocket, error), body, rawModel json.RawMessage, acc *codexResponsesAccumulator, options CodexResponsesStreamOptions, idle time.Duration) (err error) {
+	return processCodexWebSocketStarted(ctx, cache, session, account, connect, body, rawModel, acc, options, idle, acc.start, nil)
 }

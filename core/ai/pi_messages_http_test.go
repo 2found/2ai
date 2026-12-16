@@ -245,64 +245,6 @@ func TestPiMessagesHTTP(t *testing.T) {
 	}
 }
 
-func TestRadiusNativePiMessagesHTTP(t *testing.T) {
-	requests := make(chan string, 4)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		requests <- string(body)
-		if r.URL.Path != "/v1/messages" || r.Header.Get("Authorization") != "Bearer request-key" || r.Header.Get("X-Call") != "callback" {
-			t.Errorf("unexpected request %s %v", r.URL.Path, r.Header)
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"type\":\"text_start\",\"contentIndex\":0}\n\ndata: {\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"hello\"}\n\ndata: {\"type\":\"done\",\"reason\":\"stop\",\"usage\":{\"input\":1,\"output\":2,\"totalTokens\":3,\"cost\":{\"total\":0}}}\n\n")
-	}))
-	defer server.Close()
-	gateway := server.URL
-	provider, err := RadiusProvider(RadiusProviderOptions{Gateway: &gateway}, RadiusProviderDependencies{Client: server.Client(), Now: func() float64 { return 1000000 }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := NewModels(ModelsOptions{AuthContext: &AuthContext{Env: func(context.Context, string) (any, error) { return Undefined, nil }}})
-	registry.SetProvider(provider)
-	model := catalogDecode(t, readPiMessagesProtocolFixture(t).Model).(*Object)
-	model.Set("provider", "radius")
-	model.Set("baseUrl", gateway+"/v1")
-	for _, simple := range []bool{false, true} {
-		options := NewObject(Property{Name: "apiKey", Value: "request-key"})
-		called := false
-		options.Set("onPayload", func(_ context.Context, payload any, _ *Object) (any, error) {
-			called = true
-			options.Set("headers", NewObject(Property{Name: "X-Call", Value: "callback"}))
-			// Models captures request options; mutate the actual payload independently.
-			payload.(*Object).Get("options").(*Object).Set("custom", true)
-			return Undefined, nil
-		})
-		options.Set("headers", NewObject(Property{Name: "X-Call", Value: "callback"}))
-		var stream *AssistantMessageEventStream
-		if simple {
-			stream = registry.StreamSimple(context.Background(), model, Context{}, &ModelsRequestOptions{Values: options})
-		} else {
-			stream = registry.Stream(context.Background(), model, Context{}, &ModelsRequestOptions{Values: options})
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		result, err := stream.SnapshotResult(ctx)
-		if err == nil {
-			err = stream.WaitForEnd(ctx)
-		}
-		cancel()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !called || result.StopReason != "stop" || result.Content.Blocks.Get(0).Text != "hello" || result.Timestamp != 1000000 {
-			t.Fatalf("unexpected native result %#v", result)
-		}
-		body := publicationAwait(t, requests)
-		if !strings.Contains(body, `"custom":true`) {
-			t.Fatalf("callback payload lost: %s", body)
-		}
-	}
-}
-
 func TestPiMessagesHTTPStreamingAndCancellation(t *testing.T) {
 	for _, abort := range []bool{false, true} {
 		t.Run(strconv.FormatBool(abort), func(t *testing.T) {

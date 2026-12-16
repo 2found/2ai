@@ -429,22 +429,6 @@ func TestPanickingToolDegradesToError(t *testing.T) {
 	}
 }
 
-// flakyTool always errors, counting executions, so a test can prove the circuit
-// breaker stops executing it after repeated failures.
-type flakyTool struct {
-	name   string
-	called int
-}
-
-func (f *flakyTool) Name() string { return f.name }
-func (f *flakyTool) Schema() ToolSchema {
-	return ToolSchema{Name: f.name, Description: "flaky", Parameters: map[string]any{"type": "object"}}
-}
-func (f *flakyTool) Run(context.Context, string) (string, error) {
-	f.called++
-	return "", errors.New("always fails")
-}
-
 func TestTruncateBytesIsRuneSafe(t *testing.T) {
 	s := strings.Repeat("é", 100) // 2 bytes each
 	out := truncateBytes(s, 50)

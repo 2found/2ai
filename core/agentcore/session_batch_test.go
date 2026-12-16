@@ -2,7 +2,6 @@ package agentcore
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -179,55 +178,5 @@ func assertConsecutiveSessionLog(t *testing.T, log []SessionEntry, want int) {
 		if log[i].Seq != log[i-1].Seq+1 {
 			t.Fatalf("sequence gap at %d: %d after %d", i, log[i].Seq, log[i-1].Seq)
 		}
-	}
-}
-
-type batchContractProbe struct {
-	batchErr   error
-	appendCall int
-	batchCall  int
-}
-
-func (p *batchContractProbe) Append(context.Context, string, SessionEntry) error {
-	p.appendCall++
-	return nil
-}
-func (p *batchContractProbe) AppendBatch(context.Context, string, []SessionEntry) error {
-	p.batchCall++
-	return p.batchErr
-}
-func (*batchContractProbe) Log(context.Context, string) ([]SessionEntry, error) { return nil, nil }
-
-func TestAppendSessionBatchPrefersAtomicCapability(t *testing.T) {
-	wantErr := errors.New("transaction rolled back")
-	store := &batchContractProbe{batchErr: wantErr}
-	n, err := appendSessionBatch(context.Background(), store, "s", []SessionEntry{{}, {}})
-	if !errors.Is(err, wantErr) || n != 0 {
-		t.Fatalf("appendSessionBatch = (%d, %v), want (0, %v)", n, err, wantErr)
-	}
-	if store.batchCall != 1 || store.appendCall != 0 {
-		t.Fatalf("calls: batch=%d append=%d, want 1/0", store.batchCall, store.appendCall)
-	}
-}
-
-type prefixFailureStore struct{ calls int }
-
-func (p *prefixFailureStore) Append(context.Context, string, SessionEntry) error {
-	p.calls++
-	if p.calls == 2 {
-		return errors.New("write failed")
-	}
-	return nil
-}
-func (*prefixFailureStore) Log(context.Context, string) ([]SessionEntry, error) { return nil, nil }
-
-func TestAppendSessionBatchLegacyStoreReportsDurablePrefix(t *testing.T) {
-	store := &prefixFailureStore{}
-	n, err := appendSessionBatch(context.Background(), store, "s", []SessionEntry{{}, {}, {}})
-	if err == nil || n != 1 {
-		t.Fatalf("appendSessionBatch = (%d, %v), want prefix 1 and error", n, err)
-	}
-	if store.calls != 2 {
-		t.Fatalf("Append called %d times, want 2", store.calls)
 	}
 }

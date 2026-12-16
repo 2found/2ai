@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/2found/2ai/core/agentcore"
+	"github.com/2found/2ai/core/telemetry"
 )
 
 func TestDeferredConsolidationCapacityCoalescingAndShutdown(t *testing.T) {
@@ -145,4 +146,8 @@ func TestWorkerActiveCountsOnlyRunningPasses(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+func (w *ConsolidationWorker) submit(c *curation) bool {
+	return w.submitOrigin(c, telemetry.SafeOrigin{})
 }

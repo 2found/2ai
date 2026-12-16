@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"math"
 	"strings"
 
 	"github.com/2found/2ai/core/ai/jscompat"
@@ -28,9 +27,4 @@ func parseOAuthAuthorizationInput(input string) (string, *string) {
 		return params["code"], &state
 	}
 	return params["code"], nil
-}
-
-func oauthPositiveNumber(value any) bool {
-	number, ok := deviceCodeNumber(value)
-	return ok && !math.IsNaN(number) && !math.IsInf(number, 0) && number > 0
 }

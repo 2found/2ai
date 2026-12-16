@@ -105,3 +105,9 @@ func TestToolControlsOmittedByDefaultAndWithoutTools(t *testing.T) {
 		}
 	}
 }
+
+// encode maps the neutral protocol.ChatRequest onto the OpenAI wire format,
+// honoring the compat table. Production code calls encodeWithMaxTokenField.
+func (p *OpenAIProvider) encode(req protocol.ChatRequest) oaiRequest {
+	return p.encodeWithMaxTokenField(req, p.maxTokensField())
+}

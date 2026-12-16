@@ -100,49 +100,6 @@ func TestPendingCompactionAfterCheckpointStillReruns(t *testing.T) {
 	}
 }
 
-// TestRetainedTranscriptKeepsConversationalSystemMessages guards the subtle half
-// of the write path. Only the run's OWN system prompt is excluded, because the
-// run rebuilds it; a system message that is part of the conversation — a goal
-// pin promoted into the head by an earlier compaction, or a caller's seed
-// system message — has no other home and must survive.
-func TestRetainedTranscriptKeepsConversationalSystemMessages(t *testing.T) {
-	const system = "You are a helpful agent."
-	const pinnedGoal = "[pinned goal]\nship it"
-
-	t.Run("drops the run's own prompt", func(t *testing.T) {
-		got := retainedTranscript([]Message{
-			{Role: RoleSystem, Content: system},
-			{Role: RoleSystem, Content: pinnedGoal},
-			{Role: RoleAssistant, Content: "work"},
-		}, system)
-		if len(got) != 2 || got[0].Content != pinnedGoal {
-			t.Fatalf("expected the prompt dropped and the goal pin kept: %+v", got)
-		}
-	})
-
-	t.Run("keeps a leading system message that is not the prompt", func(t *testing.T) {
-		got := retainedTranscript([]Message{
-			{Role: RoleSystem, Content: pinnedGoal},
-			{Role: RoleAssistant, Content: "work"},
-		}, system)
-		if len(got) != 2 || got[0].Content != pinnedGoal {
-			t.Fatalf("a conversational system message was dropped: %+v", got)
-		}
-	})
-
-	t.Run("snapshots rather than aliasing", func(t *testing.T) {
-		live := []Message{
-			{Role: RoleSystem, Content: system},
-			{Role: RoleAssistant, Content: "original"},
-		}
-		got := retainedTranscript(live, system)
-		live[1].Content = "mutated after the entry was written"
-		if got[0].Content != "original" {
-			t.Fatal("Retained aliases the live transcript; a durable entry must be a snapshot")
-		}
-	})
-}
-
 // The keep-recent window is clamped to half the budget: a consumer who sets
 // Limits.MaxContextTokens below KeepRecentTokens (default 20k) would otherwise
 // leave nothing old enough to summarize, and compaction would run every turn

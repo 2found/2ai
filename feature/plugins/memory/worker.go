@@ -67,9 +67,6 @@ func (w *ConsolidationWorker) Active() int {
 	return active
 }
 
-func (w *ConsolidationWorker) submit(c *curation) bool {
-	return w.submitOrigin(c, telemetry.SafeOrigin{})
-}
 func (w *ConsolidationWorker) submitOrigin(c *curation, origin telemetry.SafeOrigin) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

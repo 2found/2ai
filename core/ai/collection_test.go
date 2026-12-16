@@ -431,46 +431,6 @@ func TestListModelsSurfacesVendorError(t *testing.T) {
 	}
 }
 
-func TestChatOnUsesNamedProvider(t *testing.T) {
-	var hits []string
-	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits = append(hits, "A"+r.URL.Path)
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"A"},"finish_reason":"stop"}],"usage":{}}`))
-	}))
-	defer srvA.Close()
-	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits = append(hits, "B"+r.URL.Path)
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"B"},"finish_reason":"stop"}],"usage":{}}`))
-	}))
-	defer srvB.Close()
-
-	a, err := New(Spec{ID: "pa", Vendor: "openai-compat", APIKey: "ka", BaseURL: srvA.URL, HTTP: srvA.Client()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := New(Spec{ID: "pb", Vendor: "openai-compat", APIKey: "kb", BaseURL: srvB.URL, HTTP: srvB.Client()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	col := NewCollection()
-	col.Register(a)
-	col.Register(b)
-	resp, err := col.ChatOn(context.Background(), "pb", protocol.ChatRequest{
-		Model: "same-id", Messages: []protocol.Message{{Role: protocol.RoleUser, Content: "x"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.Message.Content != "B" {
-		t.Fatalf("content = %q, want B", resp.Message.Content)
-	}
-	for _, h := range hits {
-		if strings.HasPrefix(h, "A") {
-			t.Fatalf("request leaked to provider A: %v", hits)
-		}
-	}
-}
-
 // sanity: a listed-model JSON shape used by the workspace API is what Collection returns
 func TestListedModelJSONRoundTrip(t *testing.T) {
 	m := Model{ProviderID: "p1", ProviderVendor: "openai", ProviderName: "Work", ID: "stub-1"}

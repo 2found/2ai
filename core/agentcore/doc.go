@@ -65,8 +65,7 @@
 //   - Contracts — provider.go, provider_session.go, tool.go, permission.go,
 //     definition.go, hooks.go, extension.go, memory.go, env.go. The types a
 //     plugin or provider outside this repo implements.
-//   - The loop — loop.go, turn.go, tooldispatch.go, result.go, prompt.go,
-//     skill_tool.go.
+//   - The loop — tooldispatch.go, result.go, prompt.go, skill_tool.go.
 //   - Durable state — session.go, session_tree.go, memsession.go,
 //     compaction.go, fork.go, lab.go. The loop is the only writer; everything
 //     else reduces the log.

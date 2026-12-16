@@ -438,27 +438,6 @@ type SessionBatchStore interface {
 	AppendBatch(ctx context.Context, sessionID string, entries []SessionEntry) error
 }
 
-// appendSessionBatch writes a buffered save point through the strongest
-// contract the store offers. The count is the durable prefix: all-or-none for
-// SessionBatchStore, and the successfully appended prefix for legacy stores.
-func appendSessionBatch(ctx context.Context, store SessionStore, sessionID string, entries []SessionEntry) (int, error) {
-	if len(entries) == 0 {
-		return 0, nil
-	}
-	if batches, ok := store.(SessionBatchStore); ok {
-		if err := batches.AppendBatch(ctx, sessionID, entries); err != nil {
-			return 0, err
-		}
-		return len(entries), nil
-	}
-	for i, entry := range entries {
-		if err := store.Append(ctx, sessionID, entry); err != nil {
-			return i, err
-		}
-	}
-	return len(entries), nil
-}
-
 // SessionWindowStore is an optional SessionStore capability: read the tail of a
 // log instead of all of it.
 //
@@ -1024,23 +1003,3 @@ func PendingQuestion(log []SessionEntry) (callID string, question json.RawMessag
 // A plugin that persisted its own gate condition would be a second writer to the
 // record resume depends on, and "model-visible means logged" would stop being a
 // property the core can guarantee.
-
-// goalFromLog recovers the goal-gate condition from a durable log, so a crashed
-// goal-gated run comes back gated even when the resuming caller cannot re-supply
-// the condition.
-//
-// The fold matches RecoverSession's: the last EntryGoal wins, and EntryLeaf
-// clears it — the goal belongs to the run that finished, so a later run chained
-// onto the same log (a chat continuation) must not inherit its gate.
-func goalFromLog(entries []SessionEntry) string {
-	goal := ""
-	for _, e := range entries {
-		switch e.Kind {
-		case EntryGoal:
-			goal = e.Goal
-		case EntryLeaf:
-			goal = ""
-		}
-	}
-	return goal
-}

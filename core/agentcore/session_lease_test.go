@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-type countingLeaseStore struct {
-	*MemorySessionStore
-	acquires int
-}
-
 type routedAnswerStore struct {
 	*MemorySessionStore
 	failParent bool
@@ -150,32 +145,6 @@ func TestRecordSessionAnswerRoutesNestedChildren(t *testing.T) {
 			t.Fatalf("nested answer lost or repeated in %s: %+v %v", id, entries, err)
 		}
 	}
-}
-
-type leaseLossStore struct {
-	*MemorySessionStore
-	cancel context.CancelCauseFunc
-}
-
-func (s *leaseLossStore) AcquireSessionLease(ctx context.Context, _ string) (context.Context, func() error, error) {
-	leaseCtx, cancel := context.WithCancelCause(ctx)
-	s.cancel = cancel
-	return leaseCtx, func() error { return nil }, nil
-}
-
-func (s *leaseLossStore) AppendBatch(ctx context.Context, id string, entries []SessionEntry) error {
-	for _, entry := range entries {
-		if entry.Kind == EntryLeaf {
-			s.cancel(ErrSessionLeaseLost)
-			return ErrSessionLeaseLost
-		}
-	}
-	return s.MemorySessionStore.AppendBatch(ctx, id, entries)
-}
-
-func (s *countingLeaseStore) AcquireSessionLease(ctx context.Context, id string) (context.Context, func() error, error) {
-	s.acquires++
-	return s.MemorySessionStore.AcquireSessionLease(ctx, id)
 }
 
 func TestMemorySessionLeaseSerializesOneSession(t *testing.T) {
