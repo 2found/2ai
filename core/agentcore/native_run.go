@@ -15,7 +15,6 @@ import (
 	"github.com/2found/2ai/core/agentcore/engine"
 	nativehost "github.com/2found/2ai/core/agentcore/host"
 	"github.com/2found/2ai/core/ai"
-	"github.com/2found/2ai/core/jsonjs"
 	"github.com/2found/2ai/core/telemetry"
 )
 
@@ -961,6 +960,9 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 		return decision, nil
 	}
 	options.PrepareNextTurnWithContext = func(ctx context.Context, turn *engine.Turn) (*engine.TurnUpdate, error) {
+		if err := h.declareActivated(ctx, turn); err != nil {
+			return nil, err
+		}
 		return prepare(result.Turns+1, turn.Message.Model)
 	}
 	agent, err := engine.NewAgent(options)
@@ -1327,68 +1329,16 @@ func (h *ToolHost) nativeTools(ctx context.Context, parent telemetry.Context, sa
 	if err := json.Unmarshal(definitions, &raw); err != nil {
 		return nil, err
 	}
+	build := h.nativeToolFactory(parent, safeLabels, events)
 	var tools []*engine.Tool
 	for _, declaration := range raw {
-		tool := new(engine.Tool)
-		if err := json.Unmarshal(declaration, &tool.Tool); err != nil {
+		tool, err := build(declaration)
+		if err != nil {
 			return nil, err
-		}
-		var extra struct{ Label, ExecutionMode string }
-		if err := json.Unmarshal(declaration, &extra); err != nil {
-			return nil, err
-		}
-		tool.Label, tool.ExecutionMode = extra.Label, extra.ExecutionMode
-		for _, name := range []string{"label", "executionMode", "agentrayPrepareArguments"} {
-			delete(tool.Extra, name)
-		}
-		original, _ := h.tools.Get(tool.Name)
-		if preparer, ok := original.(ArgPreparer); ok {
-			tool.PrepareArguments = func(raw json.RawMessage) (json.RawMessage, error) {
-				return json.RawMessage(preparer.PrepareArguments(string(raw))), nil
-			}
-		}
-		tool.Execute = func(ctx context.Context, id string, args any, update func(*engine.ToolResult)) (*engine.ToolResult, error) {
-			return telemetry.StartSpan(parent, telemetry.SpanOptions{Name: "agentray.tool.execute", SafeLabels: safeLabels[tool.Name], Attributes: telemetry.NewAttributes(telemetry.Property{Name: "tool.name", Value: tool.Name})}, func(span *telemetry.Span) (*engine.ToolResult, error) {
-				ctx = telemetry.WithContext(ctx, span.Context())
-				encoded, err := jsonjs.MarshalValue(args)
-				if err != nil {
-					return nil, err
-				}
-				params, err := json.Marshal(map[string]any{"toolCallId": id, "toolName": tool.Name, "args": json.RawMessage(encoded)})
-				if err != nil {
-					return nil, err
-				}
-				// No automatic replay occurs on this consumer-owned checkpoint
-				// path. Every engine execution is a new intention, even when the
-				// provider reuses a call ID in a later turn.
-				ctx = WithToolInvocationScope(ctx, newEntryID())
-				ctx = context.WithValue(ctx, nestedToolEventsKey{}, events)
-				raw, audit, err := h.Execute(ctx, params, func(raw json.RawMessage) error {
-					var result engine.ToolResult
-					if err := json.Unmarshal(raw, &result); err != nil {
-						return err
-					}
-					update(&result)
-					return nil
-				})
-				if err != nil {
-					return nil, err
-				}
-				if !audit.Trace.Allowed {
-					span.SetSafeOutcome("failed", "tool_denied")
-				}
-				var result engine.ToolResult
-				if err := json.Unmarshal(raw, &result); err != nil {
-					return nil, err
-				}
-				if result.IsError != nil && *result.IsError {
-					span.SetStatus(telemetry.SpanStatus{Status: "error"})
-				}
-				return &result, nil
-			})
 		}
 		tools = append(tools, tool)
 	}
+	h.setToolFactory(build, tools)
 	return tools, nil
 }
 

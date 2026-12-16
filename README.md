@@ -49,8 +49,10 @@ keep deployments pinned to that version. Import packages such as
 | `core/agentcore` | Compose agents, limits, policies and tool grants | [AgentCore](core/agentcore/README.md) |
 | `core/agentcore/engine` | Low-level native loop and event streams | [Engine](core/agentcore/engine/README.md) |
 | `core/agentcore/host` | Checkpoints and reusable host utilities | `go doc ./core/agentcore/host` |
-| `feature/plugins` | Goals, memory, todo, jobs, subagents and guards | [Plugins](feature/plugins/README.md) |
+| `feature/plugins` | Goals, memory, todo, jobs, subagents, tool search and guards | [Plugins](feature/plugins/README.md) |
 | `core/telemetry`, `core/telemetry/export`, `feature/telemetry/llm` | Span recording and settled model traces | [Telemetry](core/telemetry/README.md) |
+| `feature/mcp`, `feature/mcp/oauth` | MCP client over streamable HTTP (JSON/SSE, session, size cap, typed 401) and pure OAuth 2.1 helpers (discovery, PKCE, dynamic registration, token exchange) | [MCP](feature/mcp/README.md) |
+| `compose/mcptools` | MCP servers as deferred tool groups behind `tool_search` | [MCP tools](compose/mcptools/README.md) |
 | `feature/credential` | In-memory host vault and secret references | `go doc ./feature/credential` |
 | `feature/sandbox` | Host-bound file, shell, HTTP and execution tools | `go doc ./feature/sandbox` |
 | `feature/sandbox/osbox` | OS sandbox backend: Seatbelt on macOS, bubblewrap on Linux, egress allowlist | `go doc ./feature/sandbox/osbox` |

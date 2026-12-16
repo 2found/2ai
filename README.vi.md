@@ -49,8 +49,10 @@ pin phiên bản đó khi triển khai. Import các package như
 | `core/agentcore` | Ghép agent, giới hạn, policy và quyền gọi tool | [AgentCore](core/agentcore/README.md) |
 | `core/agentcore/engine` | Vòng lặp native và event stream cấp thấp | [Engine](core/agentcore/engine/README.md) |
 | `core/agentcore/host` | Checkpoint và tiện ích chung cho host | `go doc ./core/agentcore/host` |
-| `feature/plugins` | Goal, memory, todo, job, subagent và guard | [Plugins](feature/plugins/README.md) |
+| `feature/plugins` | Goal, memory, todo, job, subagent, tìm tool và guard | [Plugins](feature/plugins/README.md) |
 | `core/telemetry`, `core/telemetry/export`, `feature/telemetry/llm` | Ghi span và trace model đã kết thúc | [Telemetry](core/telemetry/README.md) |
+| `feature/mcp`, `feature/mcp/oauth` | Client MCP qua streamable HTTP (JSON/SSE, phiên, giới hạn kích thước, lỗi 401 có kiểu) và hàm OAuth 2.1 thuần (khám phá, PKCE, đăng ký động, đổi token) | [MCP](feature/mcp/README.md) |
+| `compose/mcptools` | Server MCP thành nhóm tool hoãn nạp sau `tool_search` | [MCP tools](compose/mcptools/README.md) |
 | `feature/credential` | Vault trong bộ nhớ và tham chiếu secret | `go doc ./feature/credential` |
 | `feature/sandbox` | File, shell, HTTP và công cụ thực thi do host cấp | `go doc ./feature/sandbox` |
 | `feature/sandbox/osbox` | Backend sandbox của hệ điều hành: Seatbelt trên macOS, bubblewrap trên Linux, danh sách host được ra mạng | `go doc ./feature/sandbox/osbox` |

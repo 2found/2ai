@@ -80,6 +80,7 @@ type ToolHost struct {
 	finalizing    atomic.Bool
 	lifecycle     atomic.Bool
 	completed     atomic.Bool
+	deferred      deferredTools
 }
 
 // OpenTools creates the run's effective tool registry without entering the Go
@@ -167,7 +168,7 @@ func (h *ToolHost) Definitions(ctx context.Context) (json.RawMessage, error) {
 	permitted := h.agent.effectivePolicy(ctx).PermittedTools(ctx, h.tools.Names())
 	definitions := make([]map[string]any, 0)
 	for _, schema := range h.tools.Schemas() {
-		if slices.Contains(h.agent.seedDisabledTools, schema.Name) {
+		if slices.Contains(h.agent.seedDisabledTools, schema.Name) || h.toolDeferred(schema.Name) {
 			continue
 		}
 		if !slices.Contains(permitted, schema.Name) && !gateExemptTools[schema.Name] && !h.exempt[schema.Name] {

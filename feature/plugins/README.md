@@ -12,7 +12,7 @@ to the provider's prefix cache, and what it cannot do.
 Everything below the loop reaches it through the generic interfaces in
 [`core/agentcore/extension.go`](../../core/agentcore/extension.go). The loop dispatches to
 `ToolInterceptor`, `BatchInterceptor`, `StepInterceptor`, `StopInterceptor`,
-`RunObserver`, `ToolContributor`, `PromptContributor`,
+`RunObserver`, `ToolContributor`, `ToolDeferrer`, `PromptContributor`,
 `ContextContributor`, `NativeContextContributor`, `NativeStateContributor`, `RunController`, `RunCommandHandler`, `RunFinalizer`, `RunCloser`, `SelfGated`, `BookkeepingTool` — never to
 `spill`, `jobs`, `todo`, or `subagent`.
 
@@ -114,6 +114,7 @@ a new kind does not touch core.
 | [`sessionquery`](sessionquery/) | `session_query` over the log | compaction is lossy in practice |
 | [`spill`](spill/) | lossless bounding + `read_spill` | oversized results are truncated for good |
 | [`subagent`](subagent/) | `spawn_subagent` | the agent is solo |
+| [`toolsearch`](toolsearch/) | `tool_search` + one prompt line per deferred group | every connected server's tools sit in each request |
 ## preset
 
 [`preset`](../../compose/preset/) is none of the above: it composes the rest back into
@@ -189,6 +190,7 @@ Use the existing engine bridge; Pi's executable extension loader is in its
 | Need | Extension interface |
 | --- | --- |
 | Model-callable operations | `ToolContributor`; the host separately grants calls |
+| Operations the model loads on demand | `ToolDeferrer` beside `ToolContributor`; a deferred tool is registered and gated but undeclared until activated |
 | Stable system instructions | `PromptContributor` |
 | Live reminders after compaction | `NativeContextContributor`; transform detached native JSON, never replay display messages |
 | Resume state | `NativeStateContributor`; core checkpoints it, the host commits it |

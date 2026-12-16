@@ -133,6 +133,21 @@ type ToolContributor interface {
 	Tools() []Tool
 }
 
+// ToolDeferrer lets an extension withhold contributed tools from the model's
+// declared tool list until they are needed. A deferred tool stays registered:
+// the permission gate, dispatch and budgets treat it like any other, but no
+// request declares it, so it costs the model nothing. When ToolDeferred turns
+// false the native run declares the tool before its next turn (see
+// ToolHost.declareActivated), which is how a tool_search tool loads schemas
+// mid-run without a second loop.
+//
+// ToolDeferred is called on every declaration pass, possibly from several
+// goroutines; it must be cheap and safe for concurrent use. A tool is only ever
+// activated, never re-deferred, within one run.
+type ToolDeferrer interface {
+	ToolDeferred(name string) bool
+}
+
 // SelfGated is an optional Tool capability: a tool that CANNOT reach anything
 // the agent does not already have may run without consulting the permission
 // policy.
@@ -414,6 +429,7 @@ type extensionSet struct {
 	all       []Extension
 	contexts  []NativeContextContributor
 	tools     []ToolContributor
+	deferrers []ToolDeferrer
 	prompts   []PromptContributor
 	toolIntcp []ToolInterceptor
 	batch     []BatchInterceptor
@@ -491,6 +507,9 @@ func (s *extensionSet) add(ext Extension) {
 	s.all = append(s.all, ext)
 	if v, ok := ext.(ToolContributor); ok {
 		s.tools = append(s.tools, v)
+	}
+	if v, ok := ext.(ToolDeferrer); ok {
+		s.deferrers = append(s.deferrers, v)
 	}
 	if v, ok := ext.(PromptContributor); ok {
 		s.prompts = append(s.prompts, v)

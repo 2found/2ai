@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **MCP client and deferred tools.** `feature/mcp` is a streamable-HTTP MCP client (initialize with version negotiation and `Mcp-Session-Id`, paginated `tools/list`, `tools/call`, JSON or SSE responses, `notifications/tools/list_changed` marks the snapshot stale, a text cap with a visible marker, typed `*AuthError` for a 401/403, a host `TokenSource`); `feature/mcp/oauth` holds the pure OAuth 2.1 steps a host drives (RFC 9728 and 8414 discovery, PKCE S256, RFC 7591 registration, authorize URL, code and refresh exchange) and stores nothing. `feature/plugins/toolsearch` gives a group of tools one prompt line and a `tool_search` tool that loads matching schemas; `compose/mcptools` builds the groups from MCP servers.
+- **New core extension point: `agentcore.ToolDeferrer`.** An extension may withhold contributed tools from the declared tool list (they stay registered and gated); the native run appends each tool the extension activates to the engine's tool list between turns, so the transcript only grows. `core/agentcore/tool_defer.go` is the host half. No change for a host that installs no deferrer.
+
 ## 0.4.7 — 2026-12-14
 
 Baseline: v0.4.6. No breaking API change; `feature/sandbox/osbox` is new.
