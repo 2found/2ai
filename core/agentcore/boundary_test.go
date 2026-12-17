@@ -264,7 +264,7 @@ func TestEveryKernelFileJustifiesItself(t *testing.T) {
 	for _, f := range pkg.GoFiles {
 		if !strings.Contains(doc, "`"+f+"`") {
 			t.Errorf("%s is in the kernel but not in core/agentcore/README.md.\n"+
-				"Add a row saying why it is core — loop, contract, log, or seam default. "+
+				"Add a row saying why it is core — loop, contract, state, or seam default. "+
 				"If it cannot claim one, it belongs in a plugin.", f)
 		}
 	}

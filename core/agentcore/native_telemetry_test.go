@@ -13,7 +13,6 @@ import (
 	"github.com/2found/2ai/core/ai"
 	"github.com/2found/2ai/core/telemetry"
 	"github.com/2found/2ai/core/telemetry/export"
-	"github.com/2found/2ai/feature/telemetry/llm"
 )
 
 // Payload capture is opt-in: an opted-in host sees the provider's error text,
@@ -56,7 +55,8 @@ func nativeTelemetryFallbackCase(t *testing.T, limits []telemetry.Limits, admiss
 	if err != nil {
 		t.Fatal(err)
 	}
-	var records []llm.TraceRecord
+	type attempt struct{ model, err, stop string }
+	var records []attempt
 	backend := export.New(func(batch export.Batch) {
 		if len(batch.SpanTimings) != len(batch.Spans) {
 			t.Error("settled native spans lost individual timings")
@@ -79,13 +79,25 @@ func nativeTelemetryFallbackCase(t *testing.T, limits []telemetry.Limits, admiss
 				}
 			}
 		}
-		llm.RecordBatch(batch, llm.SinkFunc(func(record llm.TraceRecord) {
-			records = append(records, record)
-			if len(record.Messages) > 0 {
-				record.Messages[0].Content = "sink-corruption"
+		for _, span := range batch.Spans {
+			for _, event := range span.Events {
+				if event.Name != "agentray.ai.attempt" {
+					continue
+				}
+				text := func(name string) string { v, _ := event.Attributes.Get(name).(string); return v }
+				a := attempt{model: text("gen_ai.request.model"), err: text("error.type")}
+				if raw := text("llm.trace"); raw != "" { // a captured payload carries the provider's text
+					var trace struct{ Error *struct{ Message string } }
+					if json.Unmarshal([]byte(raw), &trace) == nil && trace.Error != nil {
+						a.err = trace.Error.Message
+					}
+				}
+				if reasons, ok := event.Attributes.Get("gen_ai.response.finish_reasons").([]string); ok && len(reasons) > 0 {
+					a.stop = reasons[0]
+				}
+				records = append(records, a)
 			}
-			panic("sink unavailable") // must not stop delivery of other attempts
-		}), llm.Metadata{TraceID: "test-run"})
+		}
 	}, limits...)
 	safe, err := telemetry.NewSafeObserver(telemetry.SafeObserverOptions{})
 	if err != nil {
@@ -101,15 +113,15 @@ func nativeTelemetryFallbackCase(t *testing.T, limits []telemetry.Limits, admiss
 	}
 	var models []string
 	for _, record := range records {
-		models = append(models, record.Model)
+		models = append(models, record.model)
 	}
-	if !reflect.DeepEqual(models, []string{"unavailable", "failed", "test", "test"}) || records[0].Err != admission || records[1].StopReason != "error" {
+	if !reflect.DeepEqual(models, []string{"unavailable", "failed", "test", "test"}) || records[0].err != admission || records[1].stop != "error" {
 		t.Fatalf("attempts lost/duplicated: %+v", records)
 	}
 	if result.Final != "finished" || result.Usage.InputTokens != 10 || effects != 1 {
 		t.Fatalf("telemetry changed execution: %+v effects=%d", result, effects)
 	}
-	if !strings.Contains(string(result.NativeState), signature) || strings.Contains(string(result.NativeState), "sink-corruption") {
+	if !strings.Contains(string(result.NativeState), signature) {
 		t.Fatalf("telemetry changed checkpoint: %s", result.NativeState)
 	}
 	projection := safe.Drain(256)

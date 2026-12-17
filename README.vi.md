@@ -50,7 +50,7 @@ pin phiên bản đó khi triển khai. Import các package như
 | `core/agentcore/engine` | Vòng lặp native và event stream cấp thấp | [Engine](core/agentcore/engine/README.md) |
 | `core/agentcore/host` | Checkpoint và tiện ích chung cho host | `go doc ./core/agentcore/host` |
 | `feature/plugins` | Goal, memory, todo, job, subagent, tìm tool và guard | [Plugins](feature/plugins/README.md) |
-| `core/telemetry`, `core/telemetry/export`, `feature/telemetry/llm` | Ghi span và trace model đã kết thúc | [Telemetry](core/telemetry/README.md) |
+| `core/telemetry`, `core/telemetry/export` | Ghi span và xuất span đã kết thúc | [Telemetry](core/telemetry/README.md) |
 | `feature/mcp`, `feature/mcp/oauth` | Client MCP qua streamable HTTP (JSON/SSE, phiên, giới hạn kích thước, lỗi 401 có kiểu) và hàm OAuth 2.1 thuần (khám phá, PKCE, đăng ký động, đổi token) | [MCP](feature/mcp/README.md) |
 | `compose/mcptools` | Server MCP thành nhóm tool hoãn nạp sau `tool_search` | [MCP tools](compose/mcptools/README.md) |
 | `feature/credential` | Vault trong bộ nhớ và tham chiếu secret | `go doc ./feature/credential` |
@@ -58,8 +58,6 @@ pin phiên bản đó khi triển khai. Import các package như
 | `feature/sandbox/osbox` | Backend sandbox của hệ điều hành: Seatbelt trên macOS, bubblewrap trên Linux, danh sách host được ra mạng | `go doc ./feature/sandbox/osbox` |
 | `core/jsonjs` | JSON không mất dữ liệu và identity của value | `go doc ./core/jsonjs` |
 | `compose/preset` | Bộ plugin mặc định trong một lời gọi | [Preset](compose/preset/README.md) |
-| `test/agentcore` | Fixture native session cho test của ứng dụng | `go doc ./test/agentcore` |
-| `test/telemetry` | Bộ conformance cho adapter telemetry | `go doc ./test/telemetry` |
 
 Thành phần đầu của đường dẫn là lớp: `core` chỉ import `core`, mỗi `feature`
 import `core` và không import feature khác, `compose` ghép các feature, còn
@@ -132,7 +130,10 @@ JSON primitive và test helper đi cùng ba package chính để ứng dụng bu
 Application và analytics của AgentRay ở lại repo riêng.
 
 [MIT](LICENSE), giữ nguyên các notice gốc. Thành phần kế thừa Pi, TypeBox,
-partial-json và Unicode giữ notice riêng cạnh source;
-[nguồn gốc Pi](third_party/pi/README.md) ghi hash source upstream.
+partial-json và Unicode giữ notice riêng cạnh source
+(`LICENSE.pi` trong `core/ai`, `core/agentcore/engine` và `core/telemetry`).
+Bản port Pi kế thừa
+[earendil-works/pi](https://github.com/earendil-works/pi/tree/eeac84ca92498ac18b6832754d01aef1d3c5f654)
+ở commit `eeac84ca`.
 
 Một project của [2found](https://2found.dev). **From idea to company.**

@@ -7,7 +7,7 @@ import (
 
 // OpenAICompletionsCompat is the resolved Pi contract. Explicit model.compat
 // overrides are applied by ResolveOpenAICompletionsCompat; this is independent
-// of the legacy provider's smaller Compat table.
+// of the host-facing Compat in ClientSpec, which only seeds maxTokensField.
 type OpenAICompletionsCompat struct {
 	SupportsStore                               bool            `json:"supportsStore"`
 	SupportsDeveloperRole                       bool            `json:"supportsDeveloperRole"`

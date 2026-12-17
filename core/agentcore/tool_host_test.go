@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,10 +14,6 @@ type nativeHostTool struct {
 	name string
 	run  func(context.Context, string) (string, error)
 }
-
-type nativeRetryHostTool struct{ nativeHostTool }
-
-func (nativeRetryHostTool) RetrySafe() bool { return true }
 
 func (t nativeHostTool) Name() string { return t.name }
 func (t nativeHostTool) Schema() ToolSchema {
@@ -43,132 +38,19 @@ func nativeHostCall(name, args string) json.RawMessage {
 	return v
 }
 
-func TestToolHostRetainsWrappedChildQuestion(t *testing.T) {
-	question := &ChildQuestionError{SessionID: "parent/child", QuestionID: "child-effect", Question: json.RawMessage(`{"question":"Which scope?","options":["one","two"]}`)}
-	tool := nativeHostTool{"delegate", func(context.Context, string) (string, error) {
-		return "", fmt.Errorf("sub-agent failed: %w", question)
-	}}
-	a := nativeHostAgent(t, Config{Tools: NewToolSet(tool), Policy: NewAllowList("delegate")})
-	host, err := a.OpenTools(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer host.Close()
-	raw, audit, err := host.Execute(context.Background(), nativeHostCall("delegate", `{"task":"work"}`), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wire struct {
-		Details ToolOutcome
-		IsError bool
-	}
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		t.Fatal(err)
-	}
-	if wire.IsError || !wire.Details.Parked || wire.Details.QuestionID == "" || wire.Details.QuestionID == question.QuestionID || wire.Details.Trace.Args != `{"task":"work"}` {
-		t.Fatalf("delegation did not retain separate parent/child identities: %s", raw)
-	}
-	route := wire.Details.ChildQuestion
-	if route == nil || route.SessionID != question.SessionID || route.QuestionID != question.QuestionID || string(route.Question) != string(question.Question) {
-		t.Fatalf("wrapped question lost its route: %s", raw)
-	}
-	question.Question[0] = '!'
-	if audit.ChildQuestion == nil || !json.Valid(audit.ChildQuestion.Question) {
-		t.Fatal("receipt aliases the tool's question buffer")
-	}
-}
-
-func TestToolHostInvalidChildQuestionCannotCorruptReceipt(t *testing.T) {
-	for _, question := range []*ChildQuestionError{
-		{SessionID: "child", QuestionID: "effect", Question: json.RawMessage(`broken`)},
-		{SessionID: "child", QuestionID: "effect", Question: json.RawMessage(`null`)},
-		{SessionID: "child", QuestionID: "effect", Question: json.RawMessage(`[]`)},
-		{SessionID: "child", Question: json.RawMessage(`{}`)},
-		{QuestionID: "effect", Question: json.RawMessage(`{}`)},
-	} {
-		tool := nativeHostTool{"delegate", func(context.Context, string) (string, error) { return "", question }}
-		a := nativeHostAgent(t, Config{Tools: NewToolSet(tool), Policy: NewAllowList("delegate")})
-		host, err := a.OpenTools(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, audit, err := host.Execute(context.Background(), nativeHostCall("delegate", `{}`), nil)
-		host.Close()
-		if err != nil || !json.Valid(raw) || audit.ChildQuestion != nil || audit.Trace.Error == "" {
-			t.Fatalf("invalid child route corrupted the settled failure: %s %+v %v", raw, audit, err)
-		}
-	}
-}
-
-func TestNativeResumeDelegationPreservesIdentityAndRechecksAuthority(t *testing.T) {
-	for _, mode := range []string{"allowed", "denied", "no longer retry safe"} {
-		t.Run(mode, func(t *testing.T) {
-			var keys []string
-			tool := nativeHostTool{"delegate", func(ctx context.Context, _ string) (string, error) {
-				key, _ := IdempotencyKey(ctx)
-				keys = append(keys, key)
-				if len(keys) == 1 {
-					return "", &ChildQuestionError{SessionID: "parent/child", QuestionID: "child-question", Question: json.RawMessage(`{"question":"Which?"}`)}
-				}
-				return "child completed", nil
-			}}
-			store := NewMemorySessionStore()
-			first := nativeHostAgent(t, Config{Tools: NewToolSet(nativeRetryHostTool{tool}), Policy: NewAllowList("delegate"), Session: store, SessionID: "parent"})
-			host, err := first.OpenTools(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, original, err := host.Execute(WithToolInvocationScope(context.Background(), "original-effect"), nativeHostCall("delegate", `{"task":"work"}`), nil)
-			host.Close()
-			if err != nil || !original.Parked {
-				t.Fatalf("initial delegation failed: %+v %v", original, err)
-			}
-			tools := NewToolSet(nativeRetryHostTool{tool})
-			policy := NewAllowList("delegate")
-			if mode == "denied" {
-				policy = NewAllowList()
-			}
-			if mode == "no longer retry safe" {
-				tools = NewToolSet(tool)
-			}
-			next := nativeHostAgent(t, Config{Tools: tools, Policy: policy, Session: store, SessionID: "parent"})
-			host, err = next.OpenTools(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer host.Close()
-			_, result, err := host.ResumeDelegation(context.Background(), "original-effect", original, nil)
-			switch mode {
-			case "allowed":
-				if err != nil || !result.Executed || result.Parked || len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
-					t.Fatalf("resume changed physical identity: %+v %v keys=%v", result, err, keys)
-				}
-			case "denied":
-				if err != nil || result.Executed || result.Trace.Allowed || len(keys) != 1 {
-					t.Fatalf("resume bypassed current policy: %+v %v", result, err)
-				}
-			default:
-				if err == nil || len(keys) != 1 {
-					t.Fatal("resume ran a tool whose retry contract changed")
-				}
-			}
-		})
-	}
-}
-
 func TestToolHostPreservesGovernedExecutionBoundary(t *testing.T) {
 	ctx := WithToolInvocationScope(context.Background(), "recorded-effect-1")
 	var toolArgs, hookArgs, identity string
 	var writes int
 	read := nativeHostTool{"read", func(ctx context.Context, args string) (string, error) {
 		toolArgs = args
-		identity, _ = IdempotencyKey(ctx)
+		identity, _ = ToolInvocationScope(ctx)
 		return strings.Repeat("result", 100), nil
 	}}
 	write := nativeHostTool{"write", func(context.Context, string) (string, error) { writes++; return "written", nil }}
 	limits := DefaultLimits()
 	limits.MaxToolResultLen = 80
-	a := nativeHostAgent(t, Config{Tools: NewToolSet(read, write), Policy: NewAllowList("read"), Limits: &limits, SessionID: "native", Session: NewMemorySessionStore(),
+	a := nativeHostAgent(t, Config{Tools: NewToolSet(read, write), Policy: NewAllowList("read"), Limits: &limits,
 		Env: &Env{Credentials: stubResolver{resolve: func(args string) (string, error) {
 			return strings.ReplaceAll(args, "{{cred:KEY}}", "resolved-secret"), nil
 		}}, CredentialGrants: []CredentialGrant{{Name: "KEY", Tools: []string{"read"}}}},
@@ -179,9 +61,6 @@ func TestToolHostPreservesGovernedExecutionBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	if _, _, err := h.Execute(context.Background(), nativeHostCall("read", `{}`), nil); err == nil || toolArgs != "" {
-		t.Fatal("durable tool executed without a recorded per-call identity")
-	}
 	definitions, err := h.Definitions(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -200,13 +79,8 @@ func TestToolHostPreservesGovernedExecutionBoundary(t *testing.T) {
 	if !strings.Contains(toolArgs, "resolved-secret") || strings.Contains(hookArgs, "resolved-secret") || strings.Contains(audit.Trace.Args, "resolved-secret") || strings.Contains(string(value), "resolved-secret") {
 		t.Fatal("credential boundary not preserved")
 	}
-	if identity == "" || identity != audit.Trace.IdempotencyKey || !audit.Executed {
-		t.Fatalf("missing governed identity: %+v", audit)
-	}
-	firstIdentity := identity
-	_, repeated, err := h.Execute(WithToolInvocationScope(ctx, "recorded-effect-2"), nativeHostCall("read", `{"token":"{{cred:KEY}}"}`), nil)
-	if err != nil || repeated.Trace.IdempotencyKey == firstIdentity {
-		t.Fatalf("reused provider call ID reused a physical effect identity: %+v %v", repeated, err)
+	if identity != "recorded-effect-1" || !audit.Executed {
+		t.Fatalf("the tool lost the host's invocation scope: %q %+v", identity, audit)
 	}
 	var result struct {
 		Content []struct{ Text string }
@@ -327,20 +201,12 @@ func TestToolHostCloseCancelsCallsAndReleasesAgent(t *testing.T) {
 }
 
 func TestToolHostSetupFailureClosesResources(t *testing.T) {
-	for _, preparer := range []bool{false, true} {
-		var closed atomic.Int32
-		cfg := Config{Extensions: []ExtensionFactory{nativeHostExtension{closed: &closed}}}
-		if preparer {
-			cfg.Tools = NewToolSet(&prepareTool{})
-		} else {
-			cfg.Extensions = append(cfg.Extensions, nativeHostExtension{failure: true})
-		}
-		a := nativeHostAgent(t, cfg)
-		for attempt := 1; attempt <= 2; attempt++ {
-			_, err := a.OpenTools(context.Background())
-			if err == nil || errors.Is(err, ErrBusy) || closed.Load() != int32(attempt) {
-				t.Fatalf("setup leaked resources/busy slot: preparer=%v attempt=%d closed=%d err=%v", preparer, attempt, closed.Load(), err)
-			}
+	var closed atomic.Int32
+	a := nativeHostAgent(t, Config{Extensions: []ExtensionFactory{nativeHostExtension{closed: &closed}, nativeHostExtension{failure: true}}})
+	for attempt := 1; attempt <= 2; attempt++ {
+		_, err := a.OpenTools(context.Background())
+		if err == nil || errors.Is(err, ErrBusy) || closed.Load() != int32(attempt) {
+			t.Fatalf("setup leaked resources/busy slot: attempt=%d closed=%d err=%v", attempt, closed.Load(), err)
 		}
 	}
 }

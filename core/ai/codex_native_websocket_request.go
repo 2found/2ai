@@ -12,7 +12,7 @@ type codexProviderCallbackError struct{ cause error }
 func (e *codexProviderCallbackError) Error() string { return e.cause.Error() }
 func (e *codexProviderCallbackError) Unwrap() error { return e.cause }
 
-func processCodexWebSocketStarted(ctx context.Context, cache *codexSocketCache, session, account string, connect func(context.Context) (*codexSocket, error), body, rawModel json.RawMessage, acc *codexResponsesAccumulator, options CodexResponsesStreamOptions, idle time.Duration, onStart func(), stats *codexTransportPolicy) (err error) {
+func processCodexWebSocketStarted(ctx context.Context, cache *codexSocketCache, session, account string, connect func(context.Context) (*codexSocket, error), body, rawModel json.RawMessage, acc *codexResponsesAccumulator, options CodexResponsesStreamOptions, idle time.Duration, onStart func()) (err error) {
 	lease, err := cache.acquire(ctx, session, account, connect)
 	if err != nil {
 		return err
@@ -40,9 +40,6 @@ func processCodexWebSocketStarted(ctx context.Context, cache *codexSocketCache, 
 		if err != nil {
 			return err
 		}
-	}
-	if stats != nil {
-		stats.recordRequest(session, lease.reused, cached, request)
 	}
 	fields, _ := samplingObject(request)
 	if fields == nil {

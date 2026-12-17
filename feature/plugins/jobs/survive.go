@@ -27,8 +27,7 @@ import (
 //
 //   - Create one Hold for the process (NewHold) and give every run the same one.
 //   - Tell the library which conversation a run belongs to: WithConversation on
-//     the context passed to RunNative, or a durable session id (RunInfo.SessionID).
-//     A run with neither cannot keep jobs.
+//     the context passed to RunNative. A run without one cannot keep jobs.
 //   - Implement the Hold's callback to start a new run of that conversation
 //     carrying Ended.Notice as a user message.
 //   - Persist the native checkpoint as it already does. A kept job lives in the
@@ -151,17 +150,14 @@ type conversationKey struct{}
 
 // WithConversation names the conversation a run belongs to, for Survive. The
 // host sets it on the context it passes to RunNative; it is the identity under
-// which kept jobs are held and found again. A durable session id is used when
-// the context carries none.
+// which kept jobs are held and found again.
 func WithConversation(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, conversationKey{}, id)
 }
 
-func conversation(ctx context.Context, info agentcore.RunInfo) string {
-	if id, _ := ctx.Value(conversationKey{}).(string); id != "" {
-		return id
-	}
-	return info.SessionID
+func conversation(ctx context.Context) string {
+	id, _ := ctx.Value(conversationKey{}).(string)
+	return id
 }
 
 // attach resolves the config, joins the Hold's mutex and adopts the
@@ -184,7 +180,7 @@ func (b *board) attach(ctx context.Context, info agentcore.RunInfo, cfg *Surviva
 		s.exclude[tool] = true
 	}
 	b.survive, b.mu = s, &s.h.mu
-	b.conv = conversation(ctx, info)
+	b.conv = conversation(ctx)
 	if b.conv == "" {
 		return nil
 	}

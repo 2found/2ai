@@ -15,7 +15,7 @@ import (
 )
 
 func TestPiResponsesSimpleOracle(t *testing.T) {
-	testResponsesSimpleOracle(t, "testdata/pi-responses-simple.json", 103, BuildOpenAIResponsesSimpleOptions, StreamOpenAIResponsesSimple)
+	testResponsesSimpleOracle(t, "testdata/pi-responses-simple.json", 103, testBuildOpenAIResponsesSimpleOptions, StreamOpenAIResponsesSimple)
 }
 func testResponsesSimpleOracle(t *testing.T, fixturePath string, count int, build func(json.RawMessage, TranscriptContext, json.RawMessage) (json.RawMessage, error), streamFn func(context.Context, json.RawMessage, TranscriptContext, OpenAIResponsesStreamOptions) (*AssistantMessageEventStream, error)) {
 	updates := readPiReconUpdates(t)

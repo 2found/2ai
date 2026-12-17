@@ -3,13 +3,9 @@
 // multi-select — and the run parks until the answer arrives.
 //
 // Parking is a loop mechanism, not a block: Run returns agentcore.ErrParked,
-// the loop records an EntryQuestion for the call and ends the run WITHOUT a
-// tool result, leaving the call dangling in the durable log. The answer
-// arrives out-of-band as an EntryAnswer keyed on the same call id; a resumed
-// run closes the dangling call with that answer as its tool result — the
-// model sees the human's reply exactly as if the tool had returned it. A
-// resume that finds the question still unanswered re-issues the call (the
-// tool is retry-safe), which parks the run again on the same question.
+// the engine records a waiting tool result and the run ends with
+// RunResult.Parked and the question. The human's answer arrives later as a new
+// user message on the resumed native checkpoint.
 //
 // The tool is advertised only where a human can answer — the host wires it on
 // chat-triggered runs and leaves it off scheduled/webhook/delegate/manual
@@ -31,7 +27,7 @@ import (
 const ToolName = "ask"
 
 // Bounds on what a question may carry. The clamps live in PrepareArguments so
-// the durable EntryQuestion — and the card the UI renders — holds the bounded
+// the recorded question — and the card the UI renders — holds the bounded
 // form, never the model's raw overshoot.
 const (
 	maxQuestionLen = 2000
@@ -77,15 +73,12 @@ func boundedText(s string, limit int) string {
 	return s[:limit]
 }
 
-// Tool is the ask capability. It carries no state: everything durable lives in
-// the session log the loop writes, so the same value serves every run.
+// Tool is the ask capability. It carries no state: the question and answer live
+// in the run's checkpoint, so the same value serves every run.
 type Tool struct{}
 
 // Name identifies the tool.
 func (Tool) Name() string { return ToolName }
-
-// ArgumentPreparation selects this plugin's bundled synchronous Pi hook.
-func (Tool) ArgumentPreparation() string { return "ask-v1" }
 
 // Schema advertises the tool to the model.
 func (Tool) Schema() agentcore.ToolSchema {
@@ -127,7 +120,7 @@ func (Tool) Schema() agentcore.ToolSchema {
 }
 
 // PrepareArguments normalizes the raw call before validation: clamps bound the
-// question and options so the durable EntryQuestion records the form the human
+// question and options so the recorded question holds the form the human
 // actually sees.
 func (Tool) PrepareArguments(raw string) string {
 	var in args
@@ -143,7 +136,7 @@ func (Tool) PrepareArguments(raw string) string {
 }
 
 // Run never produces a result: a valid call parks the run. The answer reaches
-// the model through the durable log (EntryAnswer), not through this return.
+// the model as the next user message on resume, not through this return.
 func (Tool) Run(_ context.Context, raw string) (string, error) {
 	var in args
 	if err := json.Unmarshal([]byte(raw), &in); err != nil {
@@ -158,10 +151,6 @@ func (Tool) Run(_ context.Context, raw string) (string, error) {
 // SelfGated exempts the tool from the permission policy: it returns only what
 // the user typed, so it reaches nothing the run does not already have.
 func (Tool) SelfGated() bool { return true }
-
-// RetrySafe makes a dangling ask re-issue on resume: re-parking on the same
-// question is the correct recovery when the answer never arrived.
-func (Tool) RetrySafe() bool { return true }
 
 // Plugin offers questions on an interactive top-level run. Delegated children
 // report missing information to their parent, which owns the human channel.

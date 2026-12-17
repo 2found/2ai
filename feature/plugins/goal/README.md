@@ -8,29 +8,28 @@ in `goal.go`, reaching the loop through `PromptContributor` and
 Core owns the checkpoint's current goal and revision trail. `RunNative` restores
 these before constructing the plugin and supplies the current condition through
 `RunInfo.Goal`. A tool commits a revision through the native run owner before
-changing its store; durable session hosts supply their journal recorder at that
-same boundary. The plugin owns the completion policy, not persistence.
+changing its store. The plugin owns the completion policy, not persistence.
 
 Claude Code's `/goal` analog.
 
 ## Composition
 
 ```go
-preset.New(agentcore.Config{Goal: "all tests pass", /* … */})   // wired for you
-agentcore.Build(/* … */, goal.Until("all tests pass"))          // à la carte
+preset.Plugins(agentcore.Config{Goal: "all tests pass", /* … */}) // wired for you
+agentcore.Build(/* … */, goal.Plugin{Goal: "all tests pass"})    // à la carte
 
-plugin, trail := goal.UntilRevisable("all tests pass")          // + the update_goal tool
-agentcore.Build(/* … */, plugin)
-trail.Revisions()                                               // the audit trail, oldest first
+trail := goal.NewStore("all tests pass")                          // + the update_goal tool
+agentcore.Build(/* … */, goal.Plugin{Goal: "all tests pass", Revisable: true, Store: trail})
+trail.Revisions()                                                 // the audit trail, oldest first
 ```
 
 `agentcore.New(Config)` alone records the goal but does **not** enforce it —
-core cannot import this package. Use `preset.New`, or pass `goal.Until(…)` in
-`Config.Extensions`.
+core cannot import this package. Use `preset.Plugins`, or pass `goal.Plugin{…}`
+in `Config.Extensions`.
 
 The plugin is installed even when no goal is configured, and declines the run at
 `BeginRun`. That is not defensive coding: a resumed run gets its condition from
-the log, so an empty `Goal` field is not proof the run is ungated.
+the checkpoint, so an empty `Goal` field is not proof the run is ungated.
 
 ## Model Experience
 
@@ -78,7 +77,7 @@ turn/tool/budget limits.
 
 **Append-only.**
 
-### The model revises the goal (`UntilRevisable` only)
+### The model revises the goal (`Revisable` only)
 
 #### What the model sees
 
@@ -124,7 +123,7 @@ written through, so it records no revision.
   approach known not to work.
 - The native checkpoint retains the goal, so a resumed run is still gated
   even when the caller cannot re-supply the condition.
-- **`UntilRevisable` transfers real authority, and should be read as one.** The
+- **`Revisable` transfers real authority, and should be read as one.** The
   gate exists to stop a model ending a run it has not finished; a tool that
   rewrites the gate's condition can end any run by redefining success. It is
   here because the alternative is worse in the case it is for: a long autonomous
@@ -149,7 +148,7 @@ written through, so it records no revision.
 - **The sentinel is prose.** A model that writes `STATUS: DONE` without having
   done anything satisfies the gate; this is a protocol, not a verifier. Pair it
   with a `finishguard` for evidence.
-- **One goal per run.** No sub-goals, no partial completion. `UntilRevisable`
+- **One goal per run.** No sub-goals, no partial completion. `Revisable`
   lets the single goal *change*; it does not let a run hold two.
 - **Nothing reviews a revision while the run is live.** The trail is written for
   a human reading afterwards, and the tool's description is the only thing

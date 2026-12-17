@@ -575,66 +575,7 @@ func (p Plugin) BeginRun(ctx context.Context, info agentcore.RunInfo) (agentcore
 	if store == nil {
 		return nil, errNoStore
 	}
-	if info.Session != nil && len(store.List()) == 0 {
-		entries, err := info.Session.Log(ctx, info.SessionID)
-		if err != nil {
-			return nil, err
-		}
-		if items, ok := planFromLog(entries); ok {
-			store.Set(items)
-		}
-	}
 	return &runPlan{store: store, checkCompletion: p.CheckCompletion, maxCompletionNudges: p.MaxCompletionNudges}, nil
-}
-
-// planFromLog folds the log down to the plan in force: the last update_plan call
-// wins, and a leaf clears it, mirroring how the loop recovers the goal. A run
-// chained onto a finished session starts with a clean checklist rather than
-// inheriting the previous task's.
-//
-// Only successful native effect receipts count. Requested calls and failed or
-// denied executions cannot replace the accepted plan. The tool validator also
-// rejects malformed receipt arguments.
-func planFromLog(entries []agentcore.SessionEntry) ([]Item, bool) {
-	var found []Item
-	ok := false
-	for _, e := range entries {
-		apply := func(trace agentcore.ToolTrace, executed bool) {
-			if !executed || !trace.Allowed || trace.Error != "" {
-				return
-			}
-			if trace.Tool == ToolName {
-				if items, err := parseItems(trace.Args); err == nil {
-					found, ok = items, true
-				}
-			}
-			if trace.Tool == PatchToolName {
-				if items, err := patchItems(found, trace.Args); err == nil {
-					found, ok = items, true
-				}
-			}
-		}
-		switch e.Kind {
-		case agentcore.EntryNativeEffectDone:
-			// Only a settled, successful execution can update the native plan.
-			// An assistant's requested arguments are not proof of execution.
-			var receipt struct {
-				Error  string
-				Result struct{ Details agentcore.ToolOutcome }
-			}
-			if json.Unmarshal([]byte(e.Content), &receipt) != nil || receipt.Error != "" {
-				continue
-			}
-			audit := receipt.Result.Details
-			apply(audit.Trace, audit.Executed)
-			for _, call := range audit.Invocations {
-				apply(call.Trace, call.Executed)
-			}
-		case agentcore.EntryLeaf:
-			found, ok = nil, false
-		}
-	}
-	return found, ok
 }
 
 // errNoStore refuses a composition that asks for a plan with nowhere to keep it.

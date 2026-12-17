@@ -107,7 +107,7 @@ func TestPiOptionReaderOracle(t *testing.T) {
 							unexpected = true
 						}
 					}()
-					value, err := telemetry.StartSpanFrom(parent, read, func(span *telemetry.Span) (*struct{ Value string }, error) {
+					value, err := startSpanFrom(parent, read, func(span *telemetry.Span) (*struct{ Value string }, error) {
 						calls++
 						span.AddEvent("callback", telemetry.NewAttributes(telemetry.Property{Name: "value", Value: true}))
 						readChild := func() telemetry.SpanOptions {
@@ -250,7 +250,7 @@ func TestOptionReaderPreservesCallbackPanic(t *testing.T) {
 func TestOpaqueContextRequiresDeferredAdmissionCallback(t *testing.T) {
 	eager, reads, calls := 0, 0, 0
 	parent := telemetry.NewContext(func(telemetry.SpanOptions, func(*telemetry.Span) error) error { eager++; return nil })
-	value, err := telemetry.StartSpanFrom(parent, func() telemetry.SpanOptions { reads++; return telemetry.SpanOptions{Name: "unadmitted"} }, func(span *telemetry.Span) (int, error) {
+	value, err := startSpanFrom(parent, func() telemetry.SpanOptions { reads++; return telemetry.SpanOptions{Name: "unadmitted"} }, func(span *telemetry.Span) (int, error) {
 		calls++
 		span.AddEvent("ignored", telemetry.Attributes{})
 		return 7, nil
@@ -258,4 +258,14 @@ func TestOpaqueContextRequiresDeferredAdmissionCallback(t *testing.T) {
 	if eager != 0 || reads != 0 || calls != 1 || value != 7 || err != nil {
 		t.Fatal("opaque eager backend guessed deferred admission")
 	}
+}
+
+// startSpanFrom carries a typed callback value through Context.StartSpanFrom.
+func startSpanFrom[T any](c telemetry.Context, read func() telemetry.SpanOptions, callback func(*telemetry.Span) (T, error)) (value T, err error) {
+	err = c.StartSpanFrom(read, func(span *telemetry.Span) error {
+		var callbackErr error
+		value, callbackErr = callback(span)
+		return callbackErr
+	})
+	return value, err
 }

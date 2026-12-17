@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"unicode/utf8"
 )
@@ -116,12 +115,8 @@ func boundToolContentParts(parts []ContentPart, maxTextBytes int) ([]ContentPart
 }
 
 // ErrParked is the sentinel a tool returns to park the run on a human answer
-// (the ask tool): the loop records an EntryQuestion for the call, emits a
-// StreamQuestion, and ends the run WITHOUT a tool result — the call stays
-// dangling in the durable log until an EntryAnswer resolves it or a resume
-// re-issues it. A tool that parks must also be retry-safe (RetrySafeTool /
-// CallRetrySafeTool) or a crash-resume would close the call as interrupted
-// instead of re-parking.
+// (the ask tool): the run ends with RunResult.Parked and the question, and the
+// human's answer arrives later as a new user message.
 var ErrParked = errors.New("tool parked the run awaiting a human answer")
 
 // ArgPreparer is an optional Tool capability: it normalizes the raw JSON
@@ -213,18 +208,6 @@ func (ts *ToolSet) withNew(tools ...Tool) (*ToolSet, error) {
 		out.Add(t)
 	}
 	return out, nil
-}
-
-// without returns a copy of the set minus the named tools.
-func (ts *ToolSet) without(names ...string) *ToolSet {
-	out := ts.With()
-	for _, name := range names {
-		if _, ok := out.byKey[name]; ok {
-			delete(out.byKey, name)
-			out.order = slices.DeleteFunc(out.order, func(n string) bool { return n == name })
-		}
-	}
-	return out
 }
 
 // toolValidatorCache is shared by ToolSet.With clones. It stores at most one

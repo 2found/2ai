@@ -12,15 +12,15 @@ valid UTF-8 at byte limits. The native engine emits an immutable waiting tool re
 the settled effect receipt. A human answer is a new native user message on
 resume, rather than a replacement of that result. The physical effect ID keeps
 questions distinct even when a provider reuses a tool-call ID. An unanswered
-resume makes no model request; durable native message events prevent a recorded
+resume makes no model request; the host's recorded message events keep an
 answer from being delivered twice.
 
 ### A question parks the run
 
 The model calls `ask` with a prompt, optional labeled options, and a `multi`
-flag. The tool never returns a result: a valid call ends the run parked
-(`ErrParked`), the call stays dangling in the durable log behind an
-`EntryQuestion`, and the run row settles as `waiting`.
+flag. A valid call returns `ErrParked`: the engine records a waiting tool
+result, the run ends with `RunResult.Parked` and the question, and the host
+settles the run as `waiting`.
 
 #### Token effect
 
@@ -28,15 +28,12 @@ flag. The tool never returns a result: a valid call ends the run parked
 
 #### KV cache effect
 
-**Append-only.** The answer lands as the call's tool result on resume.
+**Append-only.** The answer lands as a new user message on resume.
 
-### The answer is the tool result
+### The answer is the next user message
 
-The human's reply is recorded as an `EntryAnswer` keyed on the call id; a
-resumed run closes the dangling call with that text — the model sees the
-answer exactly as if `ask` had returned it. A resume that finds the question
-still unanswered re-issues the call (the tool is retry-safe), which re-parks
-the run on the same question.
+The host resumes the native checkpoint with the human's reply as a new user
+message; the waiting tool result stays as it was recorded.
 
 ## What it cannot do
 
@@ -45,5 +42,5 @@ the run on the same question.
 - **Ask twice in one call.** One question per call; a second question is a
   second call.
 - **Block the process.** Parking ends the run — nothing waits in memory, so a
-  restart while parked loses nothing: the question is durable and the resume
-  re-asks or delivers the stored answer.
+  restart while parked loses nothing: the question is in the checkpoint and the
+  host delivers the answer when it arrives.

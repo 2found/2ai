@@ -1,7 +1,6 @@
 package host
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,19 +9,6 @@ import (
 
 // ErrUnsettledEffect marks a missing physical effect receipt or native tool result.
 var ErrUnsettledEffect = errors.New("native session has an unsettled tool effect")
-
-// ValidateMessages checks completed native tool batches without projecting or
-// changing messages. Provider error/aborted partial calls require no results.
-func ValidateMessages(raw json.RawMessage) error {
-	if string(bytes.Trim(raw, " \t\r\n")) == "null" {
-		return nil // json.Unmarshal reads null as no messages
-	}
-	messages, err := SplitMessages(raw)
-	if err != nil {
-		return err
-	}
-	return validateMessages(messages)
-}
 
 // Transcript is a stored transcript read once: its messages, validated, with
 // what batch validation and the compactor read from each. A run reads every

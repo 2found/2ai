@@ -145,7 +145,7 @@ func TestPiMessageReferences(t *testing.T) {
 			if input.Mode == "loop" {
 				messages, err = engine.Run(context.Background(), engine.NewList([]*ai.Message{prompt}...), engine.Context{Messages: engine.NewList([]*ai.Message{}...), Tools: engine.NewList(tools...)}, config, sink, stream)
 			} else {
-				agent, createErr := engine.NewAgent(engine.AgentOptions{InitialState: engine.InitialState{Model: config.Model, Tools: tools}, AgentConfig: engine.AgentConfig{Config: config, StreamFn: stream, PrepareNextTurn: func(context.Context) (*engine.TurnUpdate, error) {
+				agent, createErr := engine.NewAgent(engine.AgentOptions{InitialState: engine.InitialState{Model: config.Model, Tools: tools}, AgentConfig: engine.AgentConfig{Config: config, StreamFn: stream, PrepareNextTurnWithContext: func(context.Context, *engine.Turn) (*engine.TurnUpdate, error) {
 					mutate("next", nil)
 					mutate("steering", nil)
 					return nil, nil

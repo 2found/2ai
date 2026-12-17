@@ -1,73 +1,59 @@
-package engine_test
+package engine
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
-	"os"
-	"reflect"
 	"testing"
 
-	"github.com/2found/2ai/core/agentcore/engine"
 	"github.com/2found/2ai/core/ai"
+	"github.com/2found/2ai/core/jsonjs"
 )
 
-func TestPiToolArgumentsOracle(t *testing.T) {
-	data, err := os.ReadFile("testdata/pi-arguments.json")
-	if err != nil {
-		t.Fatal(err)
+// A model often sends a number as a string or leaves an optional field null.
+// Preparation repairs what the schema makes unambiguous and leaves the rest
+// for the host's validation to report.
+func TestPrepareArgumentsCoercesWhatTheSchemaNames(t *testing.T) {
+	schema := `{"type":"object","properties":{
+		"count":{"type":"integer"},
+		"ratio":{"type":"number"},
+		"force":{"type":"boolean"},
+		"label":{"type":"string"},
+		"note":{"type":"string"},
+		"id":{"anyOf":[{"type":"integer"},{"type":"array","items":{"type":"integer"}}]},
+		"tags":{"type":"array","items":{"type":"integer"}}
+	},"required":["count"]}`
+	cases := []struct {
+		name, args, want string
+	}{
+		{"string to integer", `{"count":"5"}`, `{"count":5}`},
+		{"string to number and boolean", `{"count":1,"ratio":" 0.5 ","force":"true"}`, `{"count":1,"ratio":0.5,"force":true}`},
+		{"number to string", `{"count":1,"label":12}`, `{"count":1,"label":"12"}`},
+		{"optional null dropped", `{"count":1,"note":null}`, `{"count":1}`},
+		{"union keeps a matching branch", `{"count":1,"id":[1,2]}`, `{"count":1,"id":[1,2]}`},
+		{"union coerces into a branch", `{"count":1,"id":"7"}`, `{"count":1,"id":7}`},
+		{"array items", `{"count":1,"tags":["1","2"]}`, `{"count":1,"tags":[1,2]}`},
+		{"property order kept", `{"label":"x","count":"2"}`, `{"label":"x","count":2}`},
+		{"unconvertible left for validation", `{"count":"five"}`, `{"count":"five"}`},
 	}
-	var fixture struct {
-		UpstreamCommit string `json:"upstreamCommit"`
-		Cases          []struct {
-			Name                       string
-			Parameters, Args, Expected json.RawMessage
-		}
-	}
-	if err := json.Unmarshal(data, &fixture); err != nil {
-		t.Fatal(err)
-	}
-	if fixture.UpstreamCommit != "eeac84ca92498ac18b6832754d01aef1d3c5f654" || len(fixture.Cases) != 1812 {
-		t.Fatal("unexpected argument oracle coverage")
-	}
-	for _, tc := range fixture.Cases {
-		t.Run(tc.Name, func(t *testing.T) {
-			executed := false
-			var prepared *string
-			tool := &engine.Tool{Tool: ai.Tool{Name: "number", Parameters: tc.Parameters}}
-			tool.Execute = func(_ context.Context, _ string, args any, _ func(*engine.ToolResult)) (*engine.ToolResult, error) {
-				executed = true
-				return &engine.ToolResult{Content: ai.NewBlockList(&ai.ContentBlock{Type: "text", Text: argumentJSON(t, args)}), Details: argumentRef(`{}`)}, nil
-			}
-			before := append([]byte(nil), tc.Args...)
-			call := ai.ContentBlock{Type: "toolCall", ID: "call", Name: "number", Arguments: tc.Args}
-			outcome, err := engine.RunToolCall(context.Background(), &call, engine.NewList([]*engine.Tool{tool}...), &ai.Message{}, &engine.Context{Tools: engine.NewList([]*engine.Tool{tool}...)}, engine.ToolHooks{
-				Before: func(_ context.Context, hook *engine.BeforeToolCall) (*engine.BeforeToolResult, error) {
-					text := argumentJSON(t, hook.Args)
-					prepared = &text
-					return nil, nil
-				},
-			}, nil)
+	tool := ai.Tool{Name: "t", Parameters: json.RawMessage(schema)}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := prepareArguments(tool, json.RawMessage(tc.args))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(before, []byte(tc.Args)) {
-				t.Fatal("argument coercion mutated source history")
-			}
-			var original bytes.Buffer
-			if err := json.Compact(&original, tc.Args); err != nil {
-				t.Fatal(err)
-			}
-			actual, err := json.Marshal(map[string]any{"executed": executed, "prepared": prepared, "isError": outcome.IsError, "content": outcome.Result.Content.Get(0).Text, "source": original.String()})
+			raw, err := jsonjs.MarshalValue(got)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got, want any
-			_ = json.Unmarshal(actual, &got)
-			_ = json.Unmarshal(tc.Expected, &want)
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("Go: %s\nPi: %s", actual, tc.Expected)
+			if string(raw) != tc.want {
+				t.Fatalf("prepareArguments(%s) = %s, want %s", tc.args, raw, tc.want)
 			}
 		})
+	}
+}
+
+func TestPrepareArgumentsRejectsInvalidJSON(t *testing.T) {
+	if _, err := prepareArguments(ai.Tool{Name: "t", Parameters: json.RawMessage(`{"type":"object"}`)}, json.RawMessage(`{"count":`)); err == nil {
+		t.Fatal("malformed arguments must fail preparation")
 	}
 }

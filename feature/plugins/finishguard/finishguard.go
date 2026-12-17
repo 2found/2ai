@@ -41,7 +41,7 @@ type State struct {
 
 // Guard is consulted when the model produces a final answer and the run would
 // end normally. Returning a non-empty string injects it as a synthetic user
-// message — persisted to the durable log like a steer — and the loop continues
+// message — kept in the native checkpoint like any message — and the loop continues
 // instead of returning, giving the model a bounded chance to verify or repair
 // before finishing. Returning "" accepts the finish.
 type Guard func(ctx context.Context, state State) string

@@ -11,7 +11,6 @@ import (
 	"github.com/2found/2ai/core/ai"
 	"github.com/2found/2ai/core/telemetry/export"
 	"github.com/2found/2ai/feature/plugins/goal"
-	"github.com/2found/2ai/feature/telemetry/llm"
 )
 
 // A long native run exercises compaction, the goal gate, permission denials,
@@ -21,7 +20,7 @@ func TestNativeLongRunCompactionTelemetryAndResume(t *testing.T) {
 	ctx := context.Background()
 	const target = 90
 	calls, summaries, effects, forbidden := 0, 0, 0, 0
-	var records []llm.TraceRecord
+	records := 0
 	stream := func(ctx context.Context, model json.RawMessage, view ai.TranscriptContext, options map[string]any) (*ai.AssistantMessageEventStream, error) {
 		text := ""
 		message := ai.Message{Role: "assistant", Model: "longrun", Provider: "fixture", StopReason: "stop", Usage: &ai.Usage{Input: 10, Output: 2, Cost: ai.UsageCost{Total: 0.001}}}
@@ -68,14 +67,20 @@ func TestNativeLongRunCompactionTelemetryAndResume(t *testing.T) {
 	compact.StandaloneSummary = true // the scripted provider answers only the standalone request
 	provider := &ai.FallbackProvider{Candidates: []ai.FallbackCandidate{{Model: json.RawMessage(`{"id":"longrun","provider":"fixture"}`), Stream: stream}}}
 	build := func(condition string) *agentcore.Agent {
-		a, err := agentcore.Build(agentcore.ConfigPlugin(agentcore.Config{NativeProvider: provider, Model: "longrun", Tools: tools, Policy: agentcore.NewAllowList("work"), Limits: &limits, Compaction: &compact}), goal.Until(condition))
+		a, err := agentcore.Build(agentcore.ConfigPlugin(agentcore.Config{NativeProvider: provider, Model: "longrun", Tools: tools, Policy: agentcore.NewAllowList("work"), Limits: &limits, Compaction: &compact}), goal.Plugin{Goal: condition})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return a
 	}
 	backend := export.New(func(batch export.Batch) {
-		llm.RecordBatch(batch, llm.SinkFunc(func(r llm.TraceRecord) { records = append(records, r) }), llm.Metadata{PricingKnown: true})
+		for _, span := range batch.Spans {
+			for _, event := range span.Events {
+				if event.Name == "agentray.ai.attempt" {
+					records++
+				}
+			}
+		}
 	})
 	result, err := build("Complete the long task").RunNative(ctx, agentcore.NativeRun{Input: []agentcore.Message{{Role: agentcore.RoleUser, Content: "Work the long task to completion."}}, Telemetry: backend})
 	if err != nil {
@@ -84,8 +89,8 @@ func TestNativeLongRunCompactionTelemetryAndResume(t *testing.T) {
 	if calls != target+2 || effects != target-1 || forbidden != 0 || summaries == 0 || !strings.Contains(result.Final, "STATUS: DONE") {
 		t.Fatalf("long run: calls=%d effects=%d forbidden=%d summaries=%d final=%q", calls, effects, forbidden, summaries, result.Final)
 	}
-	if len(records) != calls+summaries || result.Usage.InputTokens != (calls+summaries)*10 || result.Usage.CostUSD <= 0 {
-		t.Fatalf("attempt telemetry/accounting: records=%d calls=%d summaries=%d usage=%+v", len(records), calls, summaries, result.Usage)
+	if records != calls+summaries || result.Usage.InputTokens != (calls+summaries)*10 || result.Usage.CostUSD <= 0 {
+		t.Fatalf("attempt telemetry/accounting: records=%d calls=%d summaries=%d usage=%+v", records, calls, summaries, result.Usage)
 	}
 	var checkpoint struct {
 		Goal     string

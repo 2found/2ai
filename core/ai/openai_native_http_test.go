@@ -23,7 +23,7 @@ func TestPiOpenAIResponsesHTTPOracle(t *testing.T) {
 	testOpenAIHTTPOracle(t, "testdata/pi-responses-http.json", 55, StreamOpenAIResponses)
 }
 func TestPiAnthropicHTTPOracle(t *testing.T) {
-	testOpenAIHTTPOracle(t, "testdata/pi-anthropic-http.json", 62, StreamAnthropic)
+	testOpenAIHTTPOracle(t, "testdata/pi-anthropic-http.json", 62, testStreamAnthropic)
 }
 func testOpenAIHTTPOracle(t *testing.T, fixturePath string, count int, streamFn func(context.Context, json.RawMessage, TranscriptContext, OpenAICompletionsStreamOptions) *AssistantMessageEventStream) {
 	clearAnthropicFederationEnv(t)
@@ -248,7 +248,7 @@ func TestResponsesHTTPTimeoutAndAbort(t *testing.T) {
 	testOpenAIHTTPTimeoutAndAbort(t, "openai-responses", StreamOpenAIResponses)
 }
 func TestAnthropicHTTPTimeoutAndAbort(t *testing.T) {
-	testOpenAIHTTPTimeoutAndAbort(t, "anthropic-messages", StreamAnthropic)
+	testOpenAIHTTPTimeoutAndAbort(t, "anthropic-messages", testStreamAnthropic)
 }
 func testOpenAIHTTPTimeoutAndAbort(t *testing.T, api string, streamFn func(context.Context, json.RawMessage, TranscriptContext, OpenAICompletionsStreamOptions) *AssistantMessageEventStream) {
 	for _, scenario := range []string{"header timeout", "body outlives header timeout", "abort body"} {

@@ -454,11 +454,6 @@ func TestKeepNeedsAConversation(t *testing.T) {
 	if got, _ := b.get(r.ID); got.State != cancelled {
 		t.Fatalf("job = %+v", got)
 	}
-	// A durable session id is an identity too.
-	durable, err := (Plugin{Survive: &Survival{Hold: NewHold(nil)}}).BeginRun(context.Background(), agentcore.RunInfo{SessionID: "sess-1", Limits: agentcore.DefaultLimits()})
-	if err != nil || durable.(*board).conv != "sess-1" {
-		t.Fatalf("session identity: %v", err)
-	}
 }
 
 func TestTwoRunsOfOneConversationCannotBeAttached(t *testing.T) {
@@ -645,8 +640,10 @@ func TestHoldDoesNotKeepAJobItsRunAnnounced(t *testing.T) {
 	h := NewHold(func(Ended) { t.Error("the callback fired for a job its run announced") })
 	s := &Survival{Hold: h}
 	b, _ := run(t, s, "conv-own")
-	r, _ := b.start(context.Background(), "bash", "x", func(context.Context) (string, error) { return "ok", nil })
-	keepJob(t, b, r.ID)
+	release := make(chan struct{})
+	r, _ := b.start(context.Background(), "bash", "x", func(context.Context) (string, error) { <-release; return "ok", nil })
+	keepJob(t, b, r.ID) // before the job ends: a finished job has nothing to keep
+	close(release)
 	if _, err := b.wait(context.Background(), r.ID); err != nil {
 		t.Fatal(err)
 	}

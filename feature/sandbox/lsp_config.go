@@ -1,9 +1,7 @@
 package sandbox
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -32,30 +30,6 @@ type LSPServerConfig struct {
 	Image                 string         `json:"image,omitempty"`
 	InitializationOptions map[string]any `json:"initialization_options,omitempty"`
 	Settings              map[string]any `json:"settings,omitempty"`
-}
-
-func ParseLSPConfig(raw string) (LSPConfig, error) {
-	var cfg LSPConfig
-	if strings.TrimSpace(raw) == "" {
-		return cfg, fmt.Errorf("lsp config is required; configure at least one language server")
-	}
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return cfg, fmt.Errorf("invalid lsp config: %w", err)
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return cfg, fmt.Errorf("invalid lsp config: expected one JSON object")
-	}
-	if err := cfg.validate(); err != nil {
-		return cfg, err
-	}
-	return cfg, nil
-}
-
-func ValidateLSPConfig(raw string) error {
-	_, err := ParseLSPConfig(raw)
-	return err
 }
 
 func (c *LSPConfig) validate() error {

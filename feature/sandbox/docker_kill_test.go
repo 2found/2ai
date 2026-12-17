@@ -3,10 +3,6 @@ package sandbox
 import (
 	"context"
 	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,10 +10,10 @@ import (
 	"github.com/2found/2ai/core/agentcore"
 )
 
-// hangingDocker is a fake docker CLI whose workload commands ("run --rm" and
-// "exec -i") hang until killed, while bookkeeping calls return at once.
+// hangingDocker is a fake docker CLI whose workload command ("run --rm") hangs
+// until killed, while bookkeeping calls return at once.
 func hangingDocker(t *testing.T) fakeDocker {
-	return newFakeDocker(t, "", `case "$1 $2" in "run --rm"|"exec -i") exec sleep 30 ;; esac`)
+	return newFakeDocker(t, "", `case "$1 $2" in "run --rm") exec sleep 30 ;; esac`)
 }
 
 // Killing the docker CLI does not stop the container, so a one-shot run that
@@ -72,79 +68,5 @@ func TestDockerStartCancelRemovesContainer(t *testing.T) {
 	}
 	if fake.called(t, "rm -f agentray-sbx-") == 0 {
 		t.Fatalf("container not removed; calls:\n%s", strings.Join(fake.calls(t), "\n"))
-	}
-}
-
-// A session exec runs under the pid-recording wrapper, and a timeout kills its
-// process tree inside the container (the container itself must survive: it
-// holds the session's state).
-func TestDockerSessionExecTimeoutKillsTreeNotContainer(t *testing.T) {
-	fake := hangingDocker(t)
-	sb := NewDockerSandbox(WithDockerBinary(fake.bin))
-	res, err := sb.Exec(context.Background(), agentcore.SandboxExec{
-		Argv:        []string{"sleep", "30"},
-		Session:     "conv-1",
-		Constraints: agentcore.SandboxLimits{TimeoutSeconds: 0.3, WritableFS: true},
-	})
-	if err != nil || !res.Killed {
-		t.Fatalf("Exec = %+v, %v; want killed", res, err)
-	}
-	calls := strings.Join(fake.calls(t), "\n")
-	if !strings.Contains(calls, "--tmpfs "+sessionRunDir+":rw,size=1m,mode=1777") {
-		t.Fatalf("session container lacks the pidfile tmpfs:\n%s", calls)
-	}
-	var pidfile string
-	for _, c := range fake.calls(t) {
-		if strings.HasPrefix(c, "exec -i agentray-ses-conv-1 /bin/sh -c "+sessionExecWrapper+" ") {
-			pidfile = strings.Fields(strings.TrimPrefix(c, "exec -i agentray-ses-conv-1 /bin/sh -c "+sessionExecWrapper+" "))[0]
-		}
-	}
-	if !strings.HasPrefix(pidfile, sessionRunDir+"/") {
-		t.Fatalf("session exec not wrapped with a pidfile:\n%s", calls)
-	}
-	// The kill script spans lines, so match it in the raw log.
-	if strings.Count(calls, "exec agentray-ses-conv-1 /bin/sh -c "+sessionKillScript+" "+pidfile) != 1 {
-		t.Fatalf("tree kill not run for %s:\n%s", pidfile, calls)
-	}
-	if fake.called(t, "rm -f agentray-ses-conv-1") != 1 { // only the pre-create clear
-		t.Fatalf("a timed-out exec must not remove the session container:\n%s", calls)
-	}
-}
-
-// The wrapper and kill script are shell, so run them for real: the kill must
-// reach a grandchild, not just the wrapper. Needs /proc (Linux).
-func TestSessionKillScriptKillsGrandchildren(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("needs /proc/<pid>/task/*/children")
-	}
-	pidfile := filepath.Join(t.TempDir(), "x.pid")
-	childPid := filepath.Join(t.TempDir(), "child.pid")
-	cmd := exec.Command("/bin/sh", "-c", sessionExecWrapper, pidfile, "/bin/sh", "-c", `sleep 30 & echo $! > "$1"; wait`, "sh", childPid)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if b, err := os.ReadFile(childPid); err == nil && len(strings.TrimSpace(string(b))) > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("child never started")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	b, _ := os.ReadFile(childPid)
-	sleeper := strings.TrimSpace(string(b))
-	if out, err := exec.Command("/bin/sh", "-c", sessionKillScript, pidfile).CombinedOutput(); err != nil {
-		t.Fatalf("kill script: %v: %s", err, out)
-	}
-	_ = cmd.Wait()
-	if _, err := os.Stat("/proc/" + sleeper); err == nil {
-		if state, _ := os.ReadFile("/proc/" + sleeper + "/stat"); !strings.Contains(string(state), ") Z ") {
-			t.Fatalf("grandchild %s survived the kill", sleeper)
-		}
-	}
-	if _, err := os.Stat(pidfile); !os.IsNotExist(err) {
-		t.Fatalf("pidfile not removed: %v", err)
 	}
 }

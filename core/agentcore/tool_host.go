@@ -2,20 +2,24 @@ package agentcore
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 )
 
-// ArgumentPreparer identifies a bundled native implementation of a tool's
-// synchronous preparation hook. The worker rejects unknown identifiers; Go
-// functions cannot be transported as synchronous JavaScript callbacks.
-type ArgumentPreparer interface {
-	ArgumentPreparation() string
+// newEntryID returns a short random hex id for a run owner, parked question
+// or invocation scope. It returns "" when the system has no randomness.
+func newEntryID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(b[:])
 }
 
 // ToolOutcome is host audit/control data from one governed tool invocation.
@@ -26,38 +30,9 @@ type ToolOutcome struct {
 	Invocations        []ToolInvocation `json:"invocations,omitempty"`
 	AdditionalContexts []Message        `json:"additionalContexts,omitempty"`
 	Parked             bool             `json:"parked,omitempty"`
-	// Approval marks a park requested by a permission gate (Decision.Ask): the
-	// call did not run, and Trace.Args holds the approval question.
-	Approval      bool                `json:"approval,omitempty"`
-	QuestionID    string              `json:"questionId,omitempty"`
-	ChildQuestion *ChildQuestionError `json:"childQuestion,omitempty"`
-	Executed      bool                `json:"executed"`
-	Terminate     bool                `json:"terminate,omitempty"`
-}
-
-// ChildQuestionError identifies a delegated run waiting for human input.
-// It deliberately does not unwrap to ErrParked: the child's question is not
-// the parent's tool arguments, and its answer belongs to the child's session.
-// Native tool receipts retain this route even after the error is stringified.
-type ChildQuestionError struct {
-	SessionID  string          `json:"sessionId"`
-	QuestionID string          `json:"questionId"`
-	Question   json.RawMessage `json:"question"`
-}
-
-func (e *ChildQuestionError) Error() string { return "native child is waiting for a human answer" }
-
-func copyChildQuestion(question *ChildQuestionError) *ChildQuestionError {
-	if question == nil || strings.TrimSpace(question.SessionID) == "" || strings.TrimSpace(question.QuestionID) == "" {
-		return nil
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(question.Question, &fields) != nil || fields == nil {
-		return nil
-	}
-	copy := *question
-	copy.Question = append(json.RawMessage(nil), question.Question...)
-	return &copy
+	QuestionID         string           `json:"questionId,omitempty"`
+	Executed           bool             `json:"executed"`
+	Terminate          bool             `json:"terminate,omitempty"`
 }
 
 // ToolHost exposes a composed Agent's governed tools to the native model loop.
@@ -86,10 +61,10 @@ type ToolHost struct {
 // OpenTools creates the run's effective tool registry without entering the Go
 // model loop. The native host must close the worker before closing this host.
 func (a *Agent) OpenTools(ctx context.Context) (*ToolHost, error) {
-	return a.openTools(ctx, true)
+	return a.openTools(ctx)
 }
 
-func (a *Agent) openTools(ctx context.Context, jsonBindings bool, restoredGoal ...string) (*ToolHost, error) {
+func (a *Agent) openTools(ctx context.Context, restoredGoal ...string) (*ToolHost, error) {
 	if !a.tryAcquire() {
 		return nil, ErrBusy
 	}
@@ -109,17 +84,13 @@ func (a *Agent) openTools(ctx context.Context, jsonBindings bool, restoredGoal .
 			a.release()
 		}
 	}()
-	owner := a.sessionID
-	if owner == "" {
-		owner = "run_" + newEntryID()
-	}
+	owner := "run_" + newEntryID()
 	var err error
 	var registry atomic.Pointer[ToolSet]
 	registry.Store(a.tools)
 	h.exts, err = beginExtensions(ctx, a.extensions, RunInfo{
-		SessionID: a.sessionID, Owner: owner, ScopeID: a.def.ScopeID,
-		Limits: a.limits, Depth: DelegationDepth(ctx), Durable: a.session != nil && a.sessionID != "",
-		Session: a.session, Agent: a, Goal: goal,
+		Owner: owner, ScopeID: a.def.ScopeID,
+		Limits: a.limits, Depth: DelegationDepth(ctx), Agent: a, Goal: goal,
 		Bookkeeping: func(name string) bool { return isBookkeeping(registry.Load(), name) },
 	}, a.hooks.report)
 	if err != nil {
@@ -136,18 +107,10 @@ func (a *Agent) openTools(ctx context.Context, jsonBindings bool, restoredGoal .
 	}
 	registry.Store(h.tools)
 	h.exempt = exempt
-	for _, name := range h.tools.Names() {
-		tool, _ := h.tools.Get(name)
-		if _, prepares := tool.(ArgPreparer); jsonBindings && prepares {
-			if native, ok := tool.(ArgumentPreparer); !ok || native.ArgumentPreparation() == "" {
-				return nil, fmt.Errorf("tool %q requires synchronous prepareArguments; supply a native tool implementation", name)
-			}
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	h.ctx = WithRunSession(h.exts.runContext(ctx), a.sessionID)
+	h.ctx = h.exts.runContext(ctx)
 	// Native calls need an explicit commit boundary even without a store. A
 	// session callback supplies it on the invocation context, taking precedence.
 	h.ctx = WithGoalRevisionRecorder(h.ctx, func(context.Context, GoalRevision) error {
@@ -168,7 +131,7 @@ func (h *ToolHost) Definitions(ctx context.Context) (json.RawMessage, error) {
 	permitted := h.agent.effectivePolicy(ctx).PermittedTools(ctx, h.tools.Names())
 	definitions := make([]map[string]any, 0)
 	for _, schema := range h.tools.Schemas() {
-		if slices.Contains(h.agent.seedDisabledTools, schema.Name) || h.toolDeferred(schema.Name) {
+		if h.toolDeferred(schema.Name) {
 			continue
 		}
 		if !slices.Contains(permitted, schema.Name) && !gateExemptTools[schema.Name] && !h.exempt[schema.Name] {
@@ -190,10 +153,6 @@ func (h *ToolHost) Definitions(ctx context.Context) (json.RawMessage, error) {
 		definition := map[string]any{
 			"name": schema.Name, "label": schema.Name, "description": schema.Description,
 			"parameters": parameters, "executionMode": mode,
-		}
-		tool, _ := h.tools.Get(schema.Name)
-		if native, ok := tool.(ArgumentPreparer); ok {
-			definition["agentrayPrepareArguments"] = native.ArgumentPreparation()
 		}
 		definitions = append(definitions, definition)
 	}
@@ -229,10 +188,7 @@ func (h *ToolHost) Execute(ctx context.Context, params json.RawMessage, emit fun
 	if err := ctx.Err(); err != nil {
 		return nil, ToolOutcome{}, err
 	}
-	if h.agent.sessionID != "" && toolInvocationScope(ctx) == "" {
-		return nil, ToolOutcome{}, errors.New("durable native tool execution requires a recorded invocation scope")
-	}
-	ctx = WithRunSession(toolCallContext{Context: ctx, values: h.ctx}, h.agent.sessionID)
+	ctx = toolCallContext{Context: ctx, values: h.ctx}
 	record, _ := ctx.Value(goalRevisionRecorderKey{}).(goalRevisionRecorder)
 	ctx = WithGoalRevisionRecorder(ctx, func(revisionCtx context.Context, revision GoalRevision) error {
 		h.revisionMu.Lock()
@@ -251,9 +207,6 @@ func (h *ToolHost) Execute(ctx context.Context, params json.RawMessage, emit fun
 		if h.finalizing.Load() {
 			return false, "run is finalizing"
 		}
-		if slices.Contains(h.agent.seedDisabledTools, name) {
-			return false, "tool is disabled"
-		}
 		return true, ""
 	})
 	call := ToolCall{ID: input.ID, Name: input.Name, Arguments: string(input.Args)}
@@ -266,8 +219,6 @@ func (h *ToolHost) Execute(ctx context.Context, params json.RawMessage, emit fun
 	switch {
 	case h.finalizing.Load():
 		outcome = toolOutcome{trace: ToolTrace{CallID: call.ID, Tool: call.Name, Args: call.Arguments, Reason: "run is finalizing"}, message: toolResult(call, "run is finalizing")}
-	case slices.Contains(h.agent.seedDisabledTools, call.Name):
-		outcome = toolOutcome{trace: ToolTrace{CallID: call.ID, Tool: call.Name, Args: call.Arguments, Reason: "tool is disabled"}, message: toolResult(call, "tool is disabled")}
 	case !reserve():
 		outcome = toolOutcome{trace: ToolTrace{CallID: call.ID, Tool: call.Name, Args: call.Arguments, Reason: "tool-call budget exhausted"}, message: toolResult(call, "tool-call budget exhausted")}
 	default:
@@ -287,16 +238,9 @@ func (h *ToolHost) Execute(ctx context.Context, params json.RawMessage, emit fun
 			outcome.message = withBudgetNotice(outcome.message, left)
 		}
 	}
-	if outcome.childQuestion != nil {
-		// The child has already settled its ask. The parent parks on a routed
-		// workflow, retaining the original spawn arguments for audit/replay.
-		outcome.parked = true
-		outcome.trace.Error = ""
-		outcome.trace.ResultMeta = "waiting for child answer"
-	}
 	audit := ToolOutcome{Trace: outcome.trace, Invocations: outcome.invocations,
-		AdditionalContexts: outcome.extra, Parked: outcome.parked, Approval: outcome.approval, Executed: outcome.executed,
-		Terminate: outcome.terminate, ChildQuestion: outcome.childQuestion}
+		AdditionalContexts: outcome.extra, Parked: outcome.parked, Executed: outcome.executed,
+		Terminate: outcome.terminate}
 	if outcome.parked {
 		audit.QuestionID = toolInvocationScope(ctx)
 		if audit.QuestionID == "" {
@@ -325,74 +269,6 @@ func (h *ToolHost) Execute(ctx context.Context, params json.RawMessage, emit fun
 	value, err := json.Marshal(map[string]any{"content": content, "details": audit,
 		"isError": !outcome.parked && (outcome.trace.Error != "" || !outcome.trace.Allowed), "terminate": audit.Terminate})
 	return value, audit, err
-}
-
-// QuestionFromEntry recognizes only a successfully settled governed parked
-// effect. The physical effect ID is the workflow ID: provider call IDs may be
-// reused by a later assistant turn and must not reuse a previous human answer.
-func QuestionFromEntry(entry SessionEntry) (string, json.RawMessage, bool) {
-	if entry.Kind != EntryNativeEffectDone && entry.Kind != EntryNativeDelegation {
-		return "", nil, false
-	}
-	var receipt struct {
-		ID     string `json:"effectId"`
-		Result struct{ Details ToolOutcome }
-	}
-	if json.Unmarshal([]byte(entry.Content), &receipt) != nil {
-		return "", nil, false
-	}
-	audit := receipt.Result.Details
-	asked := audit.Approval || (audit.Executed && audit.Trace.Allowed)
-	if receipt.ID == "" || audit.QuestionID != receipt.ID || !audit.Parked || !asked || audit.Trace.Error != "" || audit.Trace.CallID != entry.CallID || !json.Valid([]byte(audit.Trace.Args)) {
-		return "", nil, false
-	}
-	if audit.ChildQuestion != nil {
-		question := copyChildQuestion(audit.ChildQuestion)
-		if question == nil {
-			return "", nil, false
-		}
-		return receipt.ID, question.Question, true
-	}
-	return receipt.ID, json.RawMessage(audit.Trace.Args), true
-}
-
-// ResumeDelegation re-enters a retry-safe governed call with its original
-// physical identity. Self-delegation then reattaches the original child,
-// including any output-schema retry, instead of creating a new session.
-func (h *ToolHost) ResumeDelegation(ctx context.Context, effectID string, original ToolOutcome, emit func(json.RawMessage) error) (json.RawMessage, ToolOutcome, error) {
-	if effectID == "" || copyChildQuestion(original.ChildQuestion) == nil || !original.Parked || !original.Executed || !original.Trace.Allowed || original.Trace.Error != "" {
-		return nil, ToolOutcome{}, errors.New("invalid parked delegation")
-	}
-	call := ToolCall{ID: original.Trace.CallID, Name: original.Trace.Tool, Arguments: original.Trace.Args}
-	h.gate.RLock()
-	safe := !h.closed && isRetrySafe(h.tools, call)
-	h.gate.RUnlock()
-	if !safe {
-		return nil, ToolOutcome{}, errors.New("parked delegation is not retry-safe under the current tool contract")
-	}
-	params, err := json.Marshal(map[string]any{"toolCallId": call.ID, "toolName": call.Name, "args": json.RawMessage(call.Arguments)})
-	if err != nil {
-		return nil, ToolOutcome{}, err
-	}
-	return h.Execute(WithToolInvocationScope(ctx, effectID), params, emit)
-}
-
-// ChildQuestionFromEntry returns the route only for a settled, governed
-// question receipt. Its first ID belongs to the parent; the route's ID belongs
-// to the child and must never be substituted into the parent's answer ledger.
-func ChildQuestionFromEntry(entry SessionEntry) (string, *ChildQuestionError, bool) {
-	id, _, valid := QuestionFromEntry(entry)
-	if !valid {
-		return "", nil, false
-	}
-	var receipt struct {
-		Result struct{ Details ToolOutcome }
-	}
-	if json.Unmarshal([]byte(entry.Content), &receipt) != nil {
-		return "", nil, false
-	}
-	route := copyChildQuestion(receipt.Result.Details.ChildQuestion)
-	return id, route, route != nil
 }
 
 // Keep per-call cancellation and fencing values while inheriting extensions

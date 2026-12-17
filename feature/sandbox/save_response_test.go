@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -222,24 +221,5 @@ func TestSaveAsKeepsBodiesLargerThanTheInlineBound(t *testing.T) {
 	}
 	if len(inline) > httpDefaultMaxBodyBytes+4096 {
 		t.Fatalf("inline body must keep its bound, got %d bytes", len(inline))
-	}
-}
-
-// A save bound below the body cuts the file and says so.
-func TestSaveAsAboveTheSaveBoundIsReportedTruncated(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(strings.Repeat("x", 300*1024)))
-	}))
-	defer srv.Close()
-	ws := newTestWorkspace(t)
-	tool := NewHTTPRequestTool(nil, WithHTTPAllowHosts([]string{hostOf(t, srv.URL)}), WithHTTPAllowPlain(true), WithHTTPWorkspace(ws), WithHTTPSaveMaxBytes(100*1024))
-	tool.AllowAllIPsForTest()
-	out, err := tool.Run(context.Background(), `{"url":"`+srv.URL+`","save_as":"cut.bin"}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The save bound never reads less than the inline one (256 KiB).
-	if !strings.Contains(out, "TRUNCATED") || !strings.Contains(out, fmt.Sprint(httpDefaultMaxBodyBytes)) {
-		t.Fatalf("expected a truncation receipt at the inline bound, got %q", out)
 	}
 }

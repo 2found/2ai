@@ -131,9 +131,6 @@ func TestPiPromptImageReferences(t *testing.T) {
 			if err := agent.Prompt(context.Background(), prompt, images...); err != nil {
 				t.Fatal(err)
 			}
-			if err := agent.WaitForIdle(context.Background()); err != nil {
-				t.Fatal(err)
-			}
 			observe("settled", retained)
 			imageValues := []any{}
 			for _, image := range images {

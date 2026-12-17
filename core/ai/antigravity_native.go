@@ -173,7 +173,7 @@ func antigravityNativePayload(model completionsModel, transcript TranscriptConte
 			if err := json.Unmarshal(tool.Parameters, &schema); err != nil {
 				return nil, err
 			}
-			declarations = append(declarations, map[string]any{"name": tool.Name, "description": tool.Description, "parameters": toolParameters(schema, toolSchemaCloudCodeAssist)})
+			declarations = append(declarations, map[string]any{"name": tool.Name, "description": tool.Description, "parameters": cloudCodeToolParameters(schema)})
 		}
 		inner["tools"] = []map[string]any{{"functionDeclarations": declarations}}
 	}

@@ -17,29 +17,6 @@ type preparedCall struct {
 	immediate *ToolOutcome
 }
 
-// RunToolCall applies the same preparation, validation and hooks as a model
-// call, without emitting lifecycle events or appending transcript messages.
-// The input call, hook call and outcome call retain the same pointer.
-// The selected tool object survives replacement of its entry in tools.
-// A nil tools argument uses current.Tools; an explicit empty list overrides it.
-// Results and updates retain the tool's pointers unless a hook overrides or fails.
-// An update callback's panic propagates synchronously to the executing tool;
-// a returned error represents a rejected update promise and rejects the call
-// after execution settles. Tools that launch goroutines own their panic boundary.
-func RunToolCall(ctx context.Context, call *ai.ContentBlock, tools *ToolList, assistant *ai.Message, current *Context, hooks ToolHooks, update func(*ToolResult) error) (ToolOutcome, error) {
-	if tools == nil && current != nil {
-		tools = current.Tools
-	}
-	prepared, err := prepareCall(ctx, call, tools, assistant, current, hooks)
-	if err != nil {
-		return ToolOutcome{}, err
-	}
-	if prepared.immediate != nil {
-		return *prepared.immediate, nil
-	}
-	return executeCall(ctx, prepared, assistant, current, hooks, update)
-}
-
 func toolCalls(message *ai.Message) ([]*ai.ContentBlock, error) {
 	if message.Content.Text != nil {
 		return nil, errors.New(`message.content.filter is not a function. (In 'message.content.filter((c) => c.type === "toolCall")', 'message.content.filter' is undefined)`)
@@ -140,7 +117,7 @@ func prepareCall(ctx context.Context, call *ai.ContentBlock, tools *ToolList, as
 			return
 		}
 	}
-	validated, err := validateArguments(prepared.tool.Tool, args)
+	validated, err := prepareArguments(prepared.tool.Tool, args)
 	if err != nil {
 		fail(err.Error(), false)
 		return

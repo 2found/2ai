@@ -61,9 +61,6 @@ func TestPiListConstructorRecovery(t *testing.T) {
 			if err := agent.Prompt(context.Background(), loopListUser(1)); err != nil {
 				t.Fatal(err)
 			}
-			if err := agent.WaitForIdle(context.Background()); err != nil {
-				t.Fatal(err)
-			}
 			failed := observe()
 			if tc.Subject == "messages" {
 				state.Messages.DeleteProperty("constructor")
@@ -71,9 +68,6 @@ func TestPiListConstructorRecovery(t *testing.T) {
 				state.Tools.DeleteProperty("constructor")
 			}
 			if err := agent.Prompt(context.Background(), loopListUser(1)); err != nil {
-				t.Fatal(err)
-			}
-			if err := agent.WaitForIdle(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			assertStateListJSON(t, map[string]any{"failed": failed, "recovered": observe()}, tc.Expected)

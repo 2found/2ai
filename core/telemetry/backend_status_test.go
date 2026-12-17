@@ -58,9 +58,7 @@ func TestPiBackendStatusDelegation(t *testing.T) {
 				})
 			}
 			ctx := backend(nil)
-			start := telemetry.CreateTypedSpanStarter(ctx)
 			action := func(span *telemetry.Span) (int, error) { span.SetStatus(tc.Input.Status); return 42, nil }
-			typedAction := func(span *telemetry.Span, _ telemetry.SpanStarter) (int, error) { return action(span) }
 			var result any
 			failure := false
 			func() {
@@ -78,18 +76,18 @@ func TestPiBackendStatusDelegation(t *testing.T) {
 				case "direct":
 					value, err = telemetry.StartSpan(ctx, telemetry.SpanOptions{Name: "root"}, action)
 				case "typed":
-					value, err = telemetry.StartTypedSpan(start, "root", telemetry.Attributes{}, typedAction)
+					value, err = telemetry.StartSpan(ctx, telemetry.SpanOptions{Name: "root", Attributes: telemetry.Attributes{}}, action)
 				case "child":
-					value, err = telemetry.StartTypedSpan(start, "root", telemetry.Attributes{}, func(_ *telemetry.Span, child telemetry.SpanStarter) (int, error) {
-						return telemetry.StartTypedSpan(child, "child", telemetry.Attributes{}, typedAction)
+					value, err = telemetry.StartSpan(ctx, telemetry.SpanOptions{Name: "root", Attributes: telemetry.Attributes{}}, func(span *telemetry.Span) (int, error) {
+						return telemetry.StartSpan(span.Context(), telemetry.SpanOptions{Name: "child", Attributes: telemetry.Attributes{}}, action)
 					})
 				case "late":
-					var child telemetry.SpanStarter
-					err = start.StartSpan("root", telemetry.Attributes{}, func(_ *telemetry.Span, next telemetry.SpanStarter) error { child = next; return nil })
+					var child telemetry.Context
+					err = ctx.StartSpan(telemetry.SpanOptions{Name: "root", Attributes: telemetry.Attributes{}}, func(span *telemetry.Span) error { child = span.Context(); return nil })
 					if err != nil {
 						t.Fatal(err)
 					}
-					value, err = telemetry.StartTypedSpan(child, "child", telemetry.Attributes{}, typedAction)
+					value, err = telemetry.StartSpan(child, telemetry.SpanOptions{Name: "child", Attributes: telemetry.Attributes{}}, action)
 				}
 				if err != nil {
 					t.Fatal(err)

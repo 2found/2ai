@@ -58,8 +58,8 @@ Nothing. The run returns the answer it produced.
   not choose, and nudging them would wedge it.
 - Runs **before** the follow-up drain. A stop interceptor is about the answer
   just produced; follow-ups are new input for after an accepted finish.
-- The nudge is persisted to the durable log like a steer, so a resumed run
-  replays the conversation the model actually saw.
+- The nudge is part of the native checkpoint like any message, so a resumed run
+  continues the conversation the model actually saw.
 - The cap is enforced against `StopInfo.Attempt`, a count the **loop** keeps —
   so a guard that forgets to bound itself is still bounded.
 - A panicking guard accepts the finish rather than taking the run down.

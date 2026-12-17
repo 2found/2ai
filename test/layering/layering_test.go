@@ -76,7 +76,7 @@ func TestModuleLayering(t *testing.T) {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if path != root && (name == "testdata" || name == "third_party" || strings.HasPrefix(name, ".")) {
+			if path != root && (name == "testdata" || strings.HasPrefix(name, ".")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -121,7 +121,6 @@ func TestViolationsRefuseBadGraphs(t *testing.T) {
 		"core/agentcore":         {"core/ai"},
 		"feature/plugins/todo":   {"core/agentcore"},
 		"feature/sandbox":        {"core/agentcore"},
-		"feature/telemetry/llm":  {"core/telemetry"},
 		"compose/preset":         {"core/agentcore", "feature/plugins/todo", "feature/sandbox"},
 		"test/agentcore":         {"core/agentcore", "feature/sandbox"},
 		"examples/scripted":      {"compose/preset"},

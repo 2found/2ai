@@ -212,7 +212,7 @@ func TestLSPToolTreatsInjectedHostSandboxAsHostMode(t *testing.T) {
 	cfg := LSPConfig{Servers: []LSPServerConfig{{
 		Name: "fixture", Command: os.Args[0], Extensions: []string{".go"},
 	}}}
-	tool, err := NewLSPTool(NewHostSandbox(), ws, cfg)
+	tool, err := NewLSPToolWithRegistry(NewHostSandbox(), ws, nil, "", cfg)
 	if err != nil {
 		t.Fatalf("NewLSPTool: %v", err)
 	}
@@ -253,7 +253,7 @@ func TestLSPToolNamesHostPathsWhenTheSandboxCannotMoveThem(t *testing.T) {
 			Extensions: []string{".ts"}, LanguageID: "typescript",
 		}}}
 		sb := &hostPathSandbox{HostSandbox: NewHostSandbox(), seesHost: seesHost}
-		tool, err := NewLSPTool(sb, ws, cfg)
+		tool, err := NewLSPToolWithRegistry(sb, ws, nil, "", cfg)
 		if err != nil {
 			t.Fatalf("NewLSPTool: %v", err)
 		}
@@ -294,11 +294,11 @@ func TestLSPToolNamesHostPathsWhenTheSandboxCannotMoveThem(t *testing.T) {
 func TestLSPToolRejectsWorkspaceEscapeAndAmbiguousSymbol(t *testing.T) {
 	ws := mustWorkspace(t)
 	mustWrite(t, ws, "main.ts", "target + target\n")
-	cfg, err := ParseLSPConfig(fmt.Sprintf(`{"servers":[{"name":"fixture","command":%q,"args":["-test.run=^TestLSPHelperProcess$","--","lsp-helper"],"extensions":[".ts"]}]}`, os.Args[0]))
+	cfg, err := parseLSPConfig(fmt.Sprintf(`{"servers":[{"name":"fixture","command":%q,"args":["-test.run=^TestLSPHelperProcess$","--","lsp-helper"],"extensions":[".ts"]}]}`, os.Args[0]))
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
-	tool, err := NewLSPTool(nil, ws, cfg)
+	tool, err := NewLSPToolWithRegistry(nil, ws, nil, "", cfg)
 	if err != nil {
 		t.Fatalf("tool: %v", err)
 	}

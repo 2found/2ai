@@ -56,7 +56,7 @@ func NewWorkspace(root string) (*Workspace, error) {
 				return nil, fmt.Errorf("workspace root: %w", err)
 			}
 			// Resolve again rather than keeping abs. Root() is the path the shell
-			// and browser tools hand Docker as a bind-mount source, so the same
+			// and LSP tools hand Docker as a bind-mount source, so the same
 			// workspace resolving to one string the run that created it and
 			// another every run after (macOS /var -> /private/var, any symlinked
 			// home) would mount two different-looking sources for one directory.

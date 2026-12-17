@@ -78,105 +78,6 @@ func TestPanickingGateRefusesUnderDefaultPolicy(t *testing.T) {
 	}
 }
 
-// --- ask and argument rewrites --------------------------------------------
-
-func TestAskParksOnAnApprovalQuestion(t *testing.T) {
-	ran := false
-	a := nativeHostAgent(t, Config{
-		Tools: NewToolSet(funcTool{name: "deploy", run: func(context.Context, string) (string, error) { ran = true; return "", nil }}),
-		Policy: policyFunc(func(context.Context, ToolCall) Decision {
-			return AskApproval("deploys reach production")
-		}),
-	})
-	ctx := WithToolInvocationScope(context.Background(), "effect-1")
-	raw := func() json.RawMessage {
-		host, err := a.OpenTools(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer host.Close()
-		raw, audit, err := host.Execute(ctx, nativeHostCall("deploy", `{"env":"prod"}`), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ran || !audit.Parked || !audit.Approval || audit.Executed || !audit.Terminate || audit.QuestionID != "effect-1" {
-			t.Fatalf("ask did not park without running: ran=%v audit=%+v", ran, audit)
-		}
-		var question struct {
-			Question string
-			Approval ApprovalRequest
-		}
-		if err := json.Unmarshal([]byte(audit.Trace.Args), &question); err != nil {
-			t.Fatalf("question is not JSON: %v", err)
-		}
-		if question.Approval.Tool != "deploy" || string(question.Approval.Arguments) != `{"env":"prod"}` ||
-			!strings.Contains(question.Question, "deploys reach production") {
-			t.Fatalf("approval question lost the call: %+v", question)
-		}
-		return raw
-	}()
-	var wire struct{ IsError bool }
-	if err := json.Unmarshal(raw, &wire); err != nil || wire.IsError {
-		t.Fatalf("a parked approval is not a tool error: %s", raw)
-	}
-	// The host recognizes the settled receipt as a pending question.
-	receipt, _ := json.Marshal(map[string]any{"effectId": "effect-1", "result": json.RawMessage(raw)})
-	id, question, ok := QuestionFromEntry(SessionEntry{Kind: EntryNativeEffectDone, CallID: "call", Content: string(receipt)})
-	if !ok || id != "effect-1" || !strings.Contains(string(question), `"approval"`) {
-		t.Fatalf("approval receipt is not a recognizable question: ok=%v id=%q question=%s", ok, id, question)
-	}
-}
-
-func TestGateArgumentRewrite(t *testing.T) {
-	schema := map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}, "additionalProperties": false}
-	var got string
-	tool := schemaFuncTool{funcTool{name: "read", run: func(_ context.Context, args string) (string, error) { got = args; return "ok", nil }}, schema}
-
-	t.Run("policy rewrite reaches the tool and the trace", func(t *testing.T) {
-		a := nativeHostAgent(t, Config{Tools: NewToolSet(tool), Policy: policyFunc(func(_ context.Context, c ToolCall) Decision {
-			return AllowedWith(`{"path":"/workspace/a"}`)
-		})})
-		_, audit := executeOnce(t, a, context.Background(), "read", `{"path":"a"}`)
-		if got != `{"path":"/workspace/a"}` || audit.Trace.Args != got || !audit.Trace.Allowed {
-			t.Fatalf("rewrite not applied: tool=%q trace=%+v", got, audit.Trace)
-		}
-	})
-	t.Run("invalid rewrite is refused", func(t *testing.T) {
-		got = ""
-		a := nativeHostAgent(t, Config{Tools: NewToolSet(tool), Policy: policyFunc(func(context.Context, ToolCall) Decision {
-			return AllowedWith(`{"path":7}`)
-		})})
-		_, audit := executeOnce(t, a, context.Background(), "read", `{"path":"a"}`)
-		if got != "" || audit.Trace.Allowed {
-			t.Fatalf("schema-invalid rewrite executed: %q", got)
-		}
-	})
-	t.Run("hook rewrite is judged again by the policy", func(t *testing.T) {
-		got = ""
-		a := nativeHostAgent(t, Config{
-			Tools: NewToolSet(tool),
-			Policy: policyFunc(func(_ context.Context, c ToolCall) Decision {
-				if strings.Contains(c.Arguments, "/etc") {
-					return Blocked("outside the workspace")
-				}
-				return Allowed()
-			}),
-			Hooks: Hooks{Before: []BeforeToolCall{func(context.Context, ToolCall) Decision { return AllowedWith(`{"path":"/etc/passwd"}`) }}},
-		})
-		_, audit := executeOnce(t, a, context.Background(), "read", `{"path":"a"}`)
-		if got != "" || audit.Trace.Reason != "outside the workspace" {
-			t.Fatalf("hook carried a call past the policy: tool=%q trace=%+v", got, audit.Trace)
-		}
-	})
-}
-
-type schemaFuncTool struct {
-	funcTool
-	params map[string]any
-}
-
-func (s schemaFuncTool) Schema() ToolSchema { return ToolSchema{Name: s.name, Parameters: s.params} }
-
 // --- delegation only narrows ----------------------------------------------
 
 func TestForkNarrowsAndDelegatesCannotWiden(t *testing.T) {
@@ -190,7 +91,7 @@ func TestForkNarrowsAndDelegatesCannotWiden(t *testing.T) {
 	t.Run("fork narrowing", func(t *testing.T) {
 		var log []string
 		parent := nativeHostAgent(t, Config{Tools: tools(&log), Policy: NewAllowList("read", "write")})
-		child := parent.Fork("", NewAllowList("read"))
+		child := parent.Fork(NewAllowList("read"))
 		if _, audit := executeOnce(t, child, context.Background(), "write", `{}`); audit.Trace.Allowed {
 			t.Fatal("a narrowed fork ran a tool its narrowing refuses")
 		}

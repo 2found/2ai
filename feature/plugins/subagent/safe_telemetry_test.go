@@ -104,50 +104,7 @@ func TestSafeAsyncChildBeforeAndAfterParentSettlement(t *testing.T) {
 	}
 }
 
-func TestSafeDurableReattachMakesNoSyntheticAttempt(t *testing.T) {
-	o, err := telemetry.NewSafeObserver(telemetry.SafeObserverOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, _ := telemetry.WithSafeObserver(context.Background(), o, telemetry.SafeExecution{ExecutionID: "durable-parent"})
-	completed := false
-	settings := subagent.Plugin{RunFork: func(ctx context.Context, _ *agentcore.Agent, _ subagent.ForkRequest, _ agentcore.StreamSink) (agentcore.RunResult, error) {
-		if completed {
-			return agentcore.RunResult{Final: "recorded child answer", StopReason: "stop"}, nil
-		}
-		p := nativeProvider(ai.ScriptedStream(nativeAnswer("recorded child answer")))
-		_, err := p.Run(ctx, ai.NewAssistantMessageEventStream(), ai.FallbackRequest{Candidates: 1, Open: func(ctx context.Context, _, _ int) (*ai.AssistantMessageEventStream, error) {
-			c := p.Candidates[0]
-			return c.Stream(ctx, c.Model, ai.NormalizeContext(ai.Context{}), nil)
-		}})
-		completed = true
-		return agentcore.RunResult{Final: "recorded child answer", StopReason: "stop"}, err
-	}}
-	host, err := durableParent(t, settings).OpenTools(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer host.Close()
-	for range 2 {
-		if audit := executeSpawn(t, host, "same-recorded-effect", `{"task":"inspect"}`); audit.Trace.Error != "" {
-			t.Fatal(audit.Trace.Error)
-		}
-	}
-	attempts := 0
-	for _, r := range o.Drain(256) {
-		if r.Kind == "attempt_settled" {
-			attempts++
-			if r.Category != telemetry.CategoryChild {
-				t.Fatal("reattach lost child category")
-			}
-		}
-	}
-	if attempts != 1 {
-		t.Fatalf("completed reattach synthesized spend: %d attempts", attempts)
-	}
-}
-
-func TestSafeDurableCorrectionCreatesFreshPhysicalAttempts(t *testing.T) {
+func TestSafeCorrectionCreatesFreshPhysicalAttempts(t *testing.T) {
 	o, err := telemetry.NewSafeObserver(telemetry.SafeObserverOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -176,12 +133,12 @@ func TestSafeDurableCorrectionCreatesFreshPhysicalAttempts(t *testing.T) {
 		}})
 		return agentcore.RunResult{Final: answer, NativeState: json.RawMessage(checkpoint), StopReason: "stop"}, err
 	}}
-	host, err := durableParent(t, settings).OpenTools(ctx)
+	host, err := forkParent(t, settings).OpenTools(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer host.Close()
-	audit := executeSpawn(t, host, "correction-effect", `{"task":"name a fruit","output_schema":`+fruitSchema+`}`)
+	audit := executeSpawn(t, ctx, host, `{"task":"name a fruit","output_schema":`+fruitSchema+`}`)
 	if calls != 2 || audit.Trace.Error != "" {
 		t.Fatalf("correction changed outcome: calls=%d error=%s", calls, audit.Trace.Error)
 	}

@@ -48,7 +48,9 @@ text/tool capabilities; parallel-call controls are explicitly unsupported.
 `NativeProvider.Stream` dispatches these transports from the model's `api`.
 Bind its optional `Tokens` field for account pools. `NewNativeClient` binds a
 host `ClientSpec` and returns model candidates without putting credentials in
-model metadata. `ScriptedStream` supplies native offline demos/test scripts. `FallbackProvider.Stream`
+model metadata. `New` lists a provider row's live models (`ListModels`) with the
+same endpoints and credentials; it is model discovery only, not a run path.
+`ScriptedStream` supplies native offline demos/test scripts. `FallbackProvider.Stream`
 composes native providers under the same `StreamFn` contract consumed by the
 engine. Each candidate has a bounded retry budget; fallback stops after visible
 output, cancellation, or a host/protocol failure. A final message retains its
@@ -79,14 +81,9 @@ pinned Pi source, 21 local HTTP comparisons, and 12 Antigravity text cases
 with a transport check. Claude HTTP expectations include the SDK's body
 transformation. These checks preserve lone UTF-16 units in Codex instructions
 and raw reasoning fields while filtering them from Pi's selected text fields.
-TypeScript references and generators are removed; JSON fixtures, `LICENSE.pi`
-and source hashes in `../third_party/pi/UPSTREAM.json` remain. The fixtures
+TypeScript references and generators are removed; JSON fixtures and
+`LICENSE.pi` remain. The fixtures
 establish tested behavior, not exhaustive equivalence to arbitrary JavaScript.
-
-`FallbackSelection` is the credential-free journal record for a committed model
-selection. `ParseFallbackSelection` validates transition generations and record
-shape; the host also checks the selected provider/model against its configured
-candidates before resuming.
 
 `FallbackLadder` keeps a host on the rung that worked without making it
 permanent: after `RecoverAfter` (default 5m) or `RecoverAfterSuccesses`

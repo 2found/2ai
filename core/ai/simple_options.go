@@ -3,7 +3,6 @@ package ai
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math"
 	"slices"
 )
@@ -105,32 +104,12 @@ func clampThinkingLevel(model completionsModel, level string) string {
 	return "off"
 }
 
-func GetSupportedThinkingLevels(rawModel json.RawMessage) ([]string, error) {
-	var model completionsModel
-	if err := json.Unmarshal(rawModel, &model); err != nil {
-		return nil, err
-	}
-	return supportedThinkingLevels(model), nil
-}
-
 func ClampMaxTokensToContext(contextWindow float64, transcript TranscriptContext, maxTokens float64) float64 {
 	if contextWindow <= 0 {
 		return math.Max(1, maxTokens)
 	}
 	available := contextWindow - EstimateContextTokens(transcript.Messages()).Tokens - 4096
 	return math.Min(maxTokens, math.Max(1, available))
-}
-
-// BuildOpenAICompletionsSimpleOptions ports streamSimple's serializable option
-// projection. Concrete Go callbacks, HTTP client and signal remain outside JSON.
-func BuildOpenAICompletionsSimpleOptions(rawModel json.RawMessage, transcript TranscriptContext, rawOptions json.RawMessage) (json.RawMessage, error) {
-	return buildOpenAISimpleOptions(rawModel, transcript, rawOptions, true)
-}
-
-// BuildOpenAIResponsesSimpleOptions follows Responses' streamSimple projection:
-// thinkingBudgets, reasoningSummary and serviceTier are not forwarded.
-func BuildOpenAIResponsesSimpleOptions(rawModel json.RawMessage, transcript TranscriptContext, rawOptions json.RawMessage) (json.RawMessage, error) {
-	return buildOpenAISimpleOptions(rawModel, transcript, rawOptions, false)
 }
 
 func buildOpenAISimpleOptions(rawModel json.RawMessage, transcript TranscriptContext, rawOptions json.RawMessage, includeThinkingBudgets bool) (json.RawMessage, error) {
@@ -157,23 +136,6 @@ func buildOpenAISimpleOptions(rawModel json.RawMessage, transcript TranscriptCon
 		}
 	}
 	return json.Marshal(base)
-}
-
-// ResolveSamplingParams applies model defaults, effective-thinking-level defaults,
-// then request overrides. A nil result means no sampling object was supplied.
-func ResolveSamplingParams(rawModel json.RawMessage, thinkingLevel string, requestParams json.RawMessage) (json.RawMessage, error) {
-	var model completionsModel
-	if err := json.Unmarshal(rawModel, &model); err != nil {
-		return nil, err
-	}
-	if len(requestParams) > 0 && !json.Valid(requestParams) {
-		return nil, errors.New("invalid sampling parameters JSON")
-	}
-	params := resolveSamplingParams(model, thinkingLevel, requestParams)
-	if params == nil {
-		return nil, nil
-	}
-	return json.Marshal(params)
 }
 
 func resolveSamplingParams(model completionsModel, thinkingLevel string, requestParams json.RawMessage) map[string]json.RawMessage {

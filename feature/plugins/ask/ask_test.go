@@ -20,9 +20,6 @@ func TestAskToolProperties(t *testing.T) {
 	if !tool.SelfGated() {
 		t.Error("expected ask to be SelfGated")
 	}
-	if !tool.RetrySafe() {
-		t.Error("expected ask to be RetrySafe")
-	}
 	schema := tool.Schema()
 	if schema.Name != "ask" {
 		t.Errorf("schema name: %q", schema.Name)

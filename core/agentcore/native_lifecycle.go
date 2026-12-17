@@ -109,15 +109,6 @@ func (h *ToolHost) RefreshGoal() (system string, changed bool, err error) {
 	return system, changed, nil
 }
 
-// ValidateSession checks that native persistence and the governed tool host
-// agree on the session identity used for tool idempotency and extension scope.
-func (h *ToolHost) ValidateSession(id string, durable bool) error {
-	if h.agent.sessionID != id || (h.agent.session != nil) != durable {
-		return errors.New("native session binding differs from the composed tool host")
-	}
-	return nil
-}
-
 // StartRun claims the host for one native run and assembles the composed definition, recalled memory, skills,
 // and extension instructions. It does not execute legacy transcript-editing
 // hooks; callers integrating those hooks must preserve the native transcript.
@@ -202,11 +193,6 @@ func (h *ToolHost) PrepareTurn(ctx context.Context, info StepInfo) (TurnPreparat
 	info.Usage = info.Usage.Add(h.agent.peekChildUsage())
 	if err := ctx.Err(); err != nil {
 		return TurnPreparation{}, err
-	}
-	if h.agent.stepGate != nil {
-		if err := h.agent.stepGate(ctx, info.Turn); err != nil {
-			return TurnPreparation{}, err
-		}
 	}
 	if err := h.agent.hooks.runTurnHooks(ctx, h.agent.hooks.TurnStart, "turn_start", TurnInfo{Turn: info.Turn, Model: info.Model, Usage: info.Usage}); err != nil {
 		return TurnPreparation{}, err
@@ -307,9 +293,6 @@ func (h *ToolHost) FinishTurn(ctx context.Context, turn CompletedTurn) (TurnDeci
 		if h.agent.getSteering != nil {
 			follow = h.agent.getSteering(ctx)
 		}
-		if len(follow) == 0 && h.agent.getFollowUp != nil {
-			follow = h.agent.getFollowUp(ctx)
-		}
 		if len(follow) > 0 {
 			h.exts.observe(ctx, PhaseExternalInput, turn.Info.Turns, follow)
 			stop = StopDecision{Continue: true, Inject: follow}
@@ -388,17 +371,17 @@ func (h *ToolHost) CompleteRun(ctx context.Context, result RunResult) RunResult 
 // durable transcript. A failing or mutating hook cannot damage the last valid
 // view: each receives an isolated copy, and invalid output is discarded.
 // TransformsContext reports whether TransformContext may change a context:
-// whether any context hook or extension is installed.
+// whether any context hook is installed.
 func (h *ToolHost) TransformsContext() bool {
 	h.gate.RLock()
 	defer h.gate.RUnlock()
-	return !h.closed && (len(h.agent.hooks.Context) > 0 || len(h.exts.contexts) > 0)
+	return !h.closed && len(h.agent.hooks.Context) > 0
 }
 
 func (h *ToolHost) TransformContext(ctx context.Context, raw json.RawMessage) json.RawMessage {
 	h.gate.RLock()
 	defer h.gate.RUnlock()
-	if h.closed || (len(h.agent.hooks.Context) == 0 && len(h.exts.contexts) == 0) {
+	if h.closed || len(h.agent.hooks.Context) == 0 {
 		return raw
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -416,10 +399,6 @@ func (h *ToolHost) TransformContext(ctx context.Context, raw json.RawMessage) js
 	sources := make([]string, len(hooks))
 	for i := range hooks {
 		sources[i] = fmt.Sprintf("context[%d]", i)
-	}
-	for _, extension := range h.exts.contexts {
-		hooks = append(hooks, extension.TransformNativeContext)
-		sources = append(sources, "extension_context["+extension.Name()+"]")
 	}
 	for i, hook := range hooks {
 		if ctx.Err() != nil {

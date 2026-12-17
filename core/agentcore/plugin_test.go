@@ -66,7 +66,7 @@ func (p funcPlugin) Name() string               { return p.name }
 func (p funcPlugin) Register(r *Registry) error { return p.fn(r) }
 func modelOf(m string) Plugin {
 	return funcPlugin{name: "model", fn: func(r *Registry) error {
-		if err := r.SetModel(&FauxProvider{}, m); err != nil {
+		if err := r.SetModel(m); err != nil {
 			return err
 		}
 		return r.SetNativeProvider(scriptedNativeProvider(AssistantText("done")))
@@ -135,7 +135,6 @@ func TestRegistry_EverySetterClaimsItsSeam(t *testing.T) {
 		{"memory", func(r *Registry) error { return r.SetMemory(nil) }},
 		{"budget_gate", func(r *Registry) error { return r.SetBudgetGate(nil) }},
 		{"prompt_cache", func(r *Registry) error { return r.SetPromptCache("k", "") }},
-		{"session", func(r *Registry) error { return r.SetSession(NewMemorySessionStore(), "s", false) }},
 		{"compaction", func(r *Registry) error { return r.SetCompaction(DefaultCompactionSettings()) }},
 		{"compaction_model", func(r *Registry) error { return r.SetCompactionModel(scriptedNativeProvider()) }},
 	}
@@ -171,157 +170,15 @@ func TestRegistry_DuplicatePluginNameIsAnError(t *testing.T) {
 	}
 }
 
-func TestRegistry_FailedPluginLeavesNothingBehind(t *testing.T) {
-	r := newRegistry()
-	if err := r.register(seamPlugin{name: "boom", err: context.Canceled}); err == nil {
-		t.Fatal("expected the plugin error to propagate")
-	}
-	if len(r.Plugins()) != 0 {
-		t.Fatalf("a failed plugin must not stay listed: %v", r.Plugins())
-	}
-	// Its effects are rolled back too, so a corrected retry works.
-	if err := r.register(seamPlugin{name: "boom", seam: "policy"}); err != nil {
-		t.Fatalf("retry after a failed registration: %v", err)
-	}
-}
-
-// TestRegistry_PartialPluginRollsBack: a plugin that claims two seams and then
-// fails must leave neither claimed, or a retry can never succeed.
-func TestRegistry_PartialPluginRollsBack(t *testing.T) {
-	r := newRegistry()
-	half := funcPlugin{name: "half", fn: func(r *Registry) error {
-		if err := r.SetGoal("g"); err != nil {
-			return err
-		}
-		return context.Canceled
-	}}
-	if err := r.register(half); err == nil {
-		t.Fatal("expected failure")
-	}
-	if r.Provider("goal") != "" {
-		t.Fatal("a failed plugin must not leave a seam claimed")
-	}
-	if r.goal != "" {
-		t.Fatalf("a failed plugin must not leave its value behind, got %q", r.goal)
-	}
-}
-
-// --- reversibility --------------------------------------------------------
-
-func TestRegistry_UnloadReversesEverything(t *testing.T) {
-	r, err := BuildRegistry(
-		modelOf("m"),
-		funcPlugin{name: "policy", fn: func(r *Registry) error {
-			r.AddHooks(PriorityGate, Hooks{Before: []BeforeToolCall{func(context.Context, ToolCall) Decision { return Allowed() }}})
-			return r.SetPolicy(NewAllowList("echo"))
-		}},
-		funcPlugin{name: "tools", fn: func(r *Registry) error { return r.AddTools(&echoTool{name: "echo"}) }},
-	)
-	if err != nil {
-		t.Fatalf("BuildRegistry: %v", err)
-	}
-	if r.Provider("policy") != "policy" {
-		t.Fatalf("policy seam owner = %q", r.Provider("policy"))
-	}
-	if len(r.mergedHooks().Before) != 1 {
-		t.Fatal("the policy plugin's hook did not register")
-	}
-
-	if err := r.Unload("policy"); err != nil {
-		t.Fatalf("Unload: %v", err)
-	}
-	// Seam released, hook withdrawn, previous value restored — all three, or the
-	// plugin was a patch rather than a unit.
-	if r.Provider("policy") != "" {
-		t.Fatal("unload must release the seam so another plugin can claim it")
-	}
-	if len(r.mergedHooks().Before) != 0 {
-		t.Fatal("unload must remove the plugin's hooks")
-	}
-	if _, ok := r.policy.(DenyAll); !ok {
-		t.Fatalf("unload must restore the previous provider, got %T", r.policy)
-	}
-	// Unloading one plugin must not disturb another.
-	if len(r.tools.Names()) != 1 {
-		t.Fatalf("unload leaked into another plugin: %v", r.tools.Names())
-	}
-	// And the freed seam really is claimable again.
-	if err := r.register(funcPlugin{name: "policy2", fn: func(r *Registry) error { return r.SetPolicy(DenyAll{}) }}); err != nil {
-		t.Fatalf("re-registering into the freed seam: %v", err)
-	}
-}
-
-func TestRegistry_UnloadWithdrawsTools(t *testing.T) {
-	r, err := BuildRegistry(
-		modelOf("m"),
-		funcPlugin{name: "tools", fn: func(r *Registry) error { return r.AddTools(&echoTool{name: "a"}) }},
-	)
-	if err != nil {
-		t.Fatalf("BuildRegistry: %v", err)
-	}
-	if err := r.Unload("tools"); err != nil {
-		t.Fatalf("Unload: %v", err)
-	}
-	if len(r.tools.Names()) != 0 {
-		t.Fatalf("unloading a tools plugin must withdraw its tools: %v", r.tools.Names())
-	}
-}
-
-// contributor registers one extension, one tool and one hook under its name,
-// so unload order can be provoked across every additive registration.
-func contributor(name string, began *int) Plugin {
-	return funcPlugin{name: name, fn: func(r *Registry) error {
-		r.AddExtension(countingExtension{name: name + "_ext", began: began})
-		r.AddHooks(PriorityDefault, Hooks{Before: []BeforeToolCall{func(context.Context, ToolCall) Decision { return Allowed() }}})
-		return r.AddTools(&echoTool{name: name + "_tool"})
-	}}
-}
-
-// Unload used to restore a snapshot taken when the plugin registered, so
-// unloading an EARLIER plugin also erased every later plugin's tools and
-// extensions, and a hook added after an unload could reuse a live hook's id.
-func TestRegistry_UnloadIsOrderIndependent(t *testing.T) {
-	began := 0
-	r, err := BuildRegistry(contributor("a", &began), contributor("b", &began))
-	if err != nil {
-		t.Fatalf("BuildRegistry: %v", err)
-	}
-	if err := r.Unload("a"); err != nil { // first in, first out: not LIFO
-		t.Fatalf("Unload: %v", err)
-	}
-	if got := strings.Join(r.tools.Names(), ","); got != "b_tool" {
-		t.Fatalf("tools after unloading a = %q, want b_tool", got)
-	}
-	if got := strings.Join(extensionNames(values(r.extensions)), ","); got != "b_ext" {
-		t.Fatalf("extensions after unloading a = %q, want b_ext", got)
-	}
-	if n := len(r.mergedHooks().Before); n != 1 {
-		t.Fatalf("hooks after unloading a = %d, want 1", n)
-	}
-	// A plugin registered after the unload must not share an id with b's hook.
-	if err := r.register(contributor("c", &began)); err != nil {
-		t.Fatalf("register c: %v", err)
-	}
-	if err := r.Unload("c"); err != nil {
-		t.Fatalf("Unload c: %v", err)
-	}
-	if n := len(r.mergedHooks().Before); n != 1 {
-		t.Fatalf("unloading c removed b's hook: %d hooks left", n)
-	}
-	if got := strings.Join(r.tools.Names(), ","); got != "b_tool" {
-		t.Fatalf("tools after unloading c = %q, want b_tool", got)
-	}
-}
-
 func TestRegistry_ToolNameCollisionIsAnError(t *testing.T) {
-	_, err := BuildRegistry(
+	_, err := compose(
 		funcPlugin{name: "first", fn: func(r *Registry) error { return r.AddTools(&echoTool{name: "echo"}) }},
 		funcPlugin{name: "second", fn: func(r *Registry) error { return r.AddTools(&echoTool{name: "echo"}) }},
 	)
 	if err == nil || !strings.Contains(err.Error(), `"first"`) || !strings.Contains(err.Error(), `"echo"`) {
 		t.Fatalf("a second plugin silently replaced a tool: err = %v", err)
 	}
-	if _, err := BuildRegistry(funcPlugin{name: "dup", fn: func(r *Registry) error {
+	if _, err := compose(funcPlugin{name: "dup", fn: func(r *Registry) error {
 		return r.AddTools(&echoTool{name: "x"}, &echoTool{name: "x"})
 	}}); err == nil {
 		t.Fatal("one registration naming a tool twice must fail")
@@ -342,26 +199,19 @@ func TestExtensionToolCollisionFailsTheRun(t *testing.T) {
 	}
 }
 
-func TestRegistry_UnloadUnknownPluginErrors(t *testing.T) {
-	r := newRegistry()
-	if err := r.Unload("nope"); err == nil {
-		t.Fatal("unloading a plugin that was never loaded must fail loudly")
-	}
-}
-
 // --- ordering -------------------------------------------------------------
 
 func TestRegistry_HooksRunInPriorityOrderNotListOrder(t *testing.T) {
 	var log []string
 	// Registered late → default → gate: the reverse of the order they must run
 	// in. If ordering came from the plugin list, this fails.
-	r, err := BuildRegistry(
+	r, err := compose(
 		hookPlugin{name: "late", priority: PriorityLate, log: &log},
 		hookPlugin{name: "consumer", priority: PriorityDefault, log: &log},
 		hookPlugin{name: "gate", priority: PriorityGate, log: &log},
 	)
 	if err != nil {
-		t.Fatalf("BuildRegistry: %v", err)
+		t.Fatalf("compose: %v", err)
 	}
 	for _, h := range r.mergedHooks().Before {
 		h(context.Background(), ToolCall{Name: "x"})
@@ -373,12 +223,12 @@ func TestRegistry_HooksRunInPriorityOrderNotListOrder(t *testing.T) {
 
 func TestRegistry_TiesBreakByRegistrationOrder(t *testing.T) {
 	var log []string
-	r, err := BuildRegistry(
+	r, err := compose(
 		hookPlugin{name: "first", priority: PriorityDefault, log: &log},
 		hookPlugin{name: "second", priority: PriorityDefault, log: &log},
 	)
 	if err != nil {
-		t.Fatalf("BuildRegistry: %v", err)
+		t.Fatalf("compose: %v", err)
 	}
 	for _, h := range r.mergedHooks().Before {
 		h(context.Background(), ToolCall{Name: "x"})
@@ -403,15 +253,15 @@ func TestPolicyGate_RunsBeforeConsumerHooks(t *testing.T) {
 			}})
 			return nil
 		}},
-		PolicyAllowList("ok"),
+		PolicyPlugin{Policy: NewAllowList("ok")},
 	)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if d, _ := a.gate(context.Background(), ToolCall{Name: "forbidden"}); d.Allow {
+	if d := a.gate(context.Background(), ToolCall{Name: "forbidden"}); d.Allow {
 		t.Fatal("the policy did not refuse an unlisted tool")
 	}
-	if d, _ := a.gate(context.Background(), ToolCall{Name: "ok"}); !d.Allow {
+	if d := a.gate(context.Background(), ToolCall{Name: "ok"}); !d.Allow {
 		t.Fatalf("an allowed call was refused: %+v", d)
 	}
 	if strings.Join(saw, ",") != "ok" {
@@ -444,7 +294,7 @@ func TestNoPolicyPluginStillDeniesExecution(t *testing.T) {
 }
 
 func TestRegistry_HookThrowIsNotDowngraded(t *testing.T) {
-	r, err := BuildRegistry(
+	r, err := compose(
 		funcPlugin{name: "strict", fn: func(r *Registry) error {
 			r.AddHooks(PriorityDefault, Hooks{ErrorPolicy: HookThrow})
 			return nil
@@ -455,7 +305,7 @@ func TestRegistry_HookThrowIsNotDowngraded(t *testing.T) {
 		}},
 	)
 	if err != nil {
-		t.Fatalf("BuildRegistry: %v", err)
+		t.Fatalf("compose: %v", err)
 	}
 	if r.mergedHooks().ErrorPolicy != HookThrow {
 		t.Fatal("a plugin that treats hook failure as fatal must not be silently downgraded")
@@ -467,11 +317,11 @@ func TestRegistry_HookThrowIsNotDowngraded(t *testing.T) {
 func TestApplyConfig_LeavesUnsetSeamsFree(t *testing.T) {
 	// A Config that says nothing about the goal must not claim the goal seam,
 	// or an extra plugin could never contribute one.
-	r, err := BuildRegistry(configPlugin{cfg: Config{Provider: &FauxProvider{}, Model: "m"}})
+	r, err := compose(configPlugin{cfg: Config{NativeProvider: scriptedNativeProvider(), Model: "m"}})
 	if err != nil {
-		t.Fatalf("BuildRegistry: %v", err)
+		t.Fatalf("compose: %v", err)
 	}
-	if r.Provider("goal") != "" {
+	if r.seams["goal"] != "" {
 		t.Fatal("an unset Config field must leave its seam unclaimed")
 	}
 	if err := r.register(funcPlugin{name: "extra", fn: func(r *Registry) error { return r.SetGoal("added later") }}); err != nil {
@@ -479,46 +329,6 @@ func TestApplyConfig_LeavesUnsetSeamsFree(t *testing.T) {
 	}
 	if r.goal != "added later" {
 		t.Fatalf("goal = %q", r.goal)
-	}
-}
-
-// --- diagnostics ----------------------------------------------------------
-
-func TestRegistry_DescribeNamesSeamOwners(t *testing.T) {
-	r, err := BuildRegistry(
-		modelOf("m"),
-		PolicyAllowList("echo"),
-		funcPlugin{name: "tools", fn: func(r *Registry) error { return r.AddTools(&echoTool{name: "echo"}) }},
-	)
-	if err != nil {
-		t.Fatalf("BuildRegistry: %v", err)
-	}
-	out := r.Describe()
-	for _, want := range []string{"plugins:", "seam model", "seam policy", "tools: echo"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("Describe() missing %q:\n%s", want, out)
-		}
-	}
-}
-
-func TestAgentDescribe_ReportsPresenceNotSecrets(t *testing.T) {
-	a, err := New(Config{
-		Provider: &FauxProvider{}, Model: "m",
-		Session: NewMemorySessionStore(), SessionID: "s1",
-		PromptCacheKey: "ck",
-		RefreshKey:     func(context.Context, string) (string, error) { return "super-secret-token", nil },
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	out := a.Describe()
-	if strings.Contains(out, "super-secret-token") {
-		t.Fatal("Describe must never render a credential")
-	}
-	for _, want := range []string{"refresh_key:", "session:", "policy:"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("Describe() missing %q:\n%s", want, out)
-		}
 	}
 }
 
@@ -544,55 +354,20 @@ func (e countingExtension) Register(r *Registry) error {
 	return nil
 }
 
-// TestUnloadEjectsAnExtensionCompletely is the "plug and eject" property at the
-// registry level: after Unload the extension is gone from the composition, and
-// an agent built afterwards never calls it — not even once, which is the part a
-// name-check alone would miss.
-func TestUnloadEjectsAnExtensionCompletely(t *testing.T) {
-	began := 0
-	ext := countingExtension{name: "ejectable", began: &began}
-
-	r, err := BuildRegistry(modelOf("m"), ext)
-	if err != nil {
-		t.Fatalf("BuildRegistry: %v", err)
-	}
-	if !strings.Contains(r.Describe(), "ejectable") {
-		t.Fatalf("extension did not register:\n%s", r.Describe())
-	}
-
-	if err := r.Unload("ejectable"); err != nil {
-		t.Fatalf("Unload: %v", err)
-	}
-	if strings.Contains(r.Describe(), "ejectable") {
-		t.Fatalf("extension survived its own removal:\n%s", r.Describe())
-	}
-
-	agent, err := r.Agent()
-	if err != nil {
-		t.Fatalf("Agent: %v", err)
-	}
-	if _, err := agent.Prompt(context.Background(), "go"); err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-	if began != 0 {
-		t.Fatalf("an unloaded extension was still driven %d time(s)", began)
-	}
-}
-
 // TestExtensionToolIsRunScopedNotComposeScoped pins where a contributed tool
 // comes from: the run, not the registry. Registering an extension must not
 // mutate the shared base ToolSet, or two agents built from one registry would
 // see each other's tools.
 func TestExtensionToolIsRunScopedNotComposeScoped(t *testing.T) {
 	began := 0
-	r, err := BuildRegistry(modelOf("m"), countingExtension{name: "ext", began: &began})
+	r, err := compose(modelOf("m"), countingExtension{name: "ext", began: &began})
 	if err != nil {
-		t.Fatalf("BuildRegistry: %v", err)
+		t.Fatalf("compose: %v", err)
 	}
-	if strings.Contains(r.Describe(), "ext_tool") {
-		t.Fatalf("an extension tool leaked into the composed tool set:\n%s", r.Describe())
+	if _, leaked := r.tools.Get("ext_tool"); leaked {
+		t.Fatalf("an extension tool leaked into the composed tool set: %v", r.tools.Names())
 	}
-	agent, err := r.Agent()
+	agent, err := r.build()
 	if err != nil {
 		t.Fatalf("Agent: %v", err)
 	}

@@ -7,61 +7,11 @@ import (
 	"github.com/2found/2ai/core/ai/protocol"
 )
 
-// Per-vendor usage normalization: each wire adapter must report full-price
-// input tokens separately from cached ones, so pricing (feature/plugins/
-// monitor) does not bill a cache hit at the fresh-input rate.
-
-// TestOpenAIUsageNormalizesCachedTokens verifies the OpenAI adapter pulls cached
-// tokens out of prompt_tokens so InputTokens stays full-price-only and the cached
-// portion is reported separately.
-func TestOpenAIUsageNormalizesCachedTokens(t *testing.T) {
-	u := oaiUsage{PromptTokens: 1000, CompletionTokens: 200}
-	u.PromptTokensDetails.CachedTokens = 800
-	got := u.usage()
-	if got.InputTokens != 200 {
-		t.Fatalf("InputTokens = %d, want 200 (1000 total - 800 cached)", got.InputTokens)
-	}
-	if got.CacheReadTokens != 800 {
-		t.Fatalf("CacheReadTokens = %d, want 800", got.CacheReadTokens)
-	}
-	if got.OutputTokens != 200 {
-		t.Fatalf("OutputTokens = %d, want 200", got.OutputTokens)
-	}
-}
-
-// TestAnthropicUsageMapsCacheCounters verifies the Anthropic adapter maps its
-// two cache counters onto the neutral read/write fields without touching
-// input_tokens (which already excludes the cached prefix).
-func TestAnthropicUsageMapsCacheCounters(t *testing.T) {
-	got := antUsage{
-		InputTokens:              50,
-		OutputTokens:             10,
-		CacheReadInputTokens:     400,
-		CacheCreationInputTokens: 120,
-	}.usage()
-	want := protocol.Usage{InputTokens: 50, OutputTokens: 10, CacheReadTokens: 400, CacheWriteTokens: 120}
-	if got != want {
-		t.Fatalf("usage = %+v, want %+v", got, want)
-	}
-}
-
 // TestUsageSubsetsReachProtocolUsage pins issue: reasoning tokens and the
 // 1-hour cache-write split were dropped between native usage and the neutral
 // contract (RunResult.Usage), so a host could neither show thinking spend nor
 // price 1h writes at their real premium.
 func TestUsageSubsetsReachProtocolUsage(t *testing.T) {
-	var wire antUsage
-	if err := json.Unmarshal([]byte(`{"input_tokens":5,"output_tokens":90,"cache_creation_input_tokens":300,"cache_creation":{"ephemeral_1h_input_tokens":200,"ephemeral_5m_input_tokens":100},"output_tokens_details":{"thinking_tokens":60}}`), &wire); err != nil {
-		t.Fatal(err)
-	}
-	if got := wire.usage(); got.CacheWrite1hTokens != 200 || got.ReasoningTokens != 60 || got.CacheWriteTokens != 300 {
-		t.Fatalf("legacy Anthropic usage lost subsets: %+v", got)
-	}
-	var openai oaiUsage
-	_ = json.Unmarshal([]byte(`{"prompt_tokens":10,"completion_tokens":40,"completion_tokens_details":{"reasoning_tokens":30}}`), &openai)
-	if got := openai.usage(); got.ReasoningTokens != 30 || got.OutputTokens != 40 {
-		t.Fatalf("OpenAI reasoning lost: %+v", got)
-	}
 	long, reasoning := 200.0, 60.0
 	native := Message{Role: "assistant", Content: BlockContent(), Usage: &Usage{Input: 5, Output: 90, CacheWrite: 300, CacheWrite1h: &long, Reasoning: &reasoning, Cost: UsageCost{Total: 0.5}}}
 	raw, err := json.Marshal(native)

@@ -1,10 +1,7 @@
 // Package preset composes agentcore's default agent out of the plugin
 // packages.
 //
-// This is the "build agentcore from its own plugins" step made literal:
-// Plugins(cfg) returns the plugin list that reproduces agentcore.New(cfg), and
-// preset_test.go proves the two agree field by field. If the plugin surface
-// ever drifts from Config, that test fails.
+// Plugins(cfg) returns the plugin list that reproduces agentcore.New(cfg).
 //
 // Full(cfg, opts) is that same list plus the capabilities Config has no field
 // for — spill, jobs, the repeat guard, session retrieval, telemetry supplied by the host — and
@@ -38,60 +35,23 @@ import (
 	"github.com/2found/2ai/feature/plugins/todo"
 )
 
-// Plugins returns the plugin set that reproduces agentcore.New(cfg).
+// Plugins returns the plugin set that reproduces agentcore.New(cfg), with the
+// goal and memory seams as their own plugins so Full can replace them.
 //
-// Core seams are provided by agentcore.*Plugin adapters in seams.go;
-// capabilities and extensions come from their respective plugin packages.
+// The core seams are applied by agentcore.ConfigPlugin, the same applier
+// agentcore.New uses, so the two cannot route a field differently.
 func Plugins(cfg agentcore.Config) []agentcore.Plugin {
+	core := cfg
+	core.Goal, core.Memory, core.Extensions = "", nil, nil
 	list := []agentcore.Plugin{
-		// Model transport and native fallback.
-		agentcore.ModelPlugin{
-			Provider:          cfg.Provider,
-			NativeProvider:    cfg.NativeProvider,
-			Model:             cfg.Model,
-			ContextWindow:     cfg.ContextWindow,
-			Escalation:        cfg.Escalation,
-			Retry:             cfg.Retry,
-			RefreshKey:        cfg.RefreshKey,
-			MaxTokens:         cfg.MaxTokens,
-			ReasoningEffort:   cfg.ReasoningEffort,
-			OutputSchema:      cfg.OutputSchema,
-			ToolChoice:        cfg.ToolChoice,
-			ParallelToolCalls: cfg.ParallelToolCalls,
-			PromptCacheKey:    cfg.PromptCacheKey,
-			CacheRetention:    cfg.PromptCacheRetention,
-		},
-		agentcore.DefinitionPlugin{Definition: cfg.Definition, Limits: cfg.Limits, Env: cfg.Env},
-
-		// tools + governance
-		agentcore.ToolsFromSet(cfg.Tools),
-		agentcore.PolicyPlugin{Policy: cfg.Policy},
-		agentcore.HooksOf(cfg.Hooks),
+		agentcore.ConfigPlugin(core),
 		goal.Plugin{Goal: cfg.Goal},
-		agentcore.BudgetPlugin{Gate: cfg.BudgetGate, Step: cfg.StepGate},
-
-		// durability + context
-		agentcore.SessionPlugin{
-			Store:             cfg.Session,
-			ID:                cfg.SessionID,
-			Resume:            cfg.ResumeSession,
-			SeedDisabledTools: cfg.SeedDisabledTools,
-		},
 		memory.Plugin{Store: cfg.Memory},
-		agentcore.CompactionPlugin{Settings: cfg.Compaction, Provider: cfg.CompactionProvider},
-
-		// steering
-		agentcore.SteeringPlugin{
-			Steer:           cfg.GetSteeringMessages,
-			FollowUp:        cfg.GetFollowUpMessages,
-			PrepareNextTurn: cfg.PrepareNextTurn,
-		},
 	}
 
 	// Extensions are pass-through: Config carries them already built (they are
 	// values from the plugin packages), and every one is an agentcore.Plugin
-	// too, so the composition is one flat list. Nothing here inspects what an
-	// extension does — that is precisely the property the split bought.
+	// too, so the composition is one flat list.
 	for _, f := range cfg.Extensions {
 		if f == nil {
 			continue
@@ -134,9 +94,9 @@ type Options struct {
 	FinishGuard finishguard.Guard
 	// Spill persists an oversized tool result and hands the model a locator for
 	// the rest. nil leaves spilling OFF (the loop's head+tail truncation stands),
-	// which is the honest default: the locator is written to the durable session
-	// log, so a store that cannot outlive the process would mint locators that a
-	// resumed run reads back as not-found. Supply a durable store to turn it on.
+	// which is the honest default: the locator is kept in the conversation's
+	// checkpoint, so a store that cannot outlive the process would mint locators
+	// that a resumed run reads back as not-found. Supply a durable store.
 	Spill spill.SpillStore
 }
 
@@ -144,11 +104,10 @@ type Options struct {
 // field for: retrieval over the run's own history, background work, oversized
 // output, the repeat-loop nudge, and native lifecycle hooks.
 //
-// The split from Plugins is the point. Plugins is pinned to agentcore.New(cfg)
-// parity — every entry there answers to a Config field, and preset_test proves
-// the two cannot drift. The five below answer to no Config field at all; they
-// are plugins in the sense the architecture means, added to a list. Full is
-// where a real deployment starts; Plugins is where the parity proof lives.
+// The split from Plugins is the point. Every entry in Plugins answers to a
+// Config field; the ones Full adds answer to none — they are plugins in the
+// sense the architecture means, added to a list. Full is where a real
+// deployment starts.
 //
 // Everything here is still ejectable: preset.Without(preset.Full(cfg, o),
 // "spill") is a complete agent minus spilling, with no trace of it left.
@@ -220,12 +179,6 @@ func (p extensionPlugin) Name() string { return p.f.Name() }
 func (p extensionPlugin) Register(r *agentcore.Registry) error {
 	r.AddExtension(p.f)
 	return nil
-}
-
-// New builds an agent from the default plugin set. It is agentcore.New spelled
-// through the plugin packages.
-func New(cfg agentcore.Config) (*agentcore.Agent, error) {
-	return agentcore.Build(Plugins(cfg)...)
 }
 
 // Without removes the named plugins from a list, so a caller can replace one

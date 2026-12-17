@@ -37,34 +37,9 @@ func Run(ctx context.Context, prompts *MessageList, initial Context, config Conf
 		}
 	}
 	if stream == nil && config.AdmitRequest == nil {
-		var err error
-		stream, err = GetDefaultStreamFn()
-		if err != nil {
-			return nil, err
-		}
+		return nil, errNoStream
 	}
 	return runLoop(ctx, &current, newMessages, config, emit, stream)
-}
-
-// Continue reuses the transcript without emitting the existing prompt again.
-func Continue(ctx context.Context, initial Context, config Config, emit EventSink, stream StreamFn) (*MessageList, error) {
-	if err := validateContinuation(initial); err != nil {
-		return nil, err
-	}
-	if err := emit(Event{Type: "agent_start"}); err != nil {
-		return nil, err
-	}
-	if err := emit(Event{Type: "turn_start"}); err != nil {
-		return nil, err
-	}
-	if stream == nil && config.AdmitRequest == nil {
-		var err error
-		stream, err = GetDefaultStreamFn()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return runLoop(ctx, &initial, NewList[*ai.Message](), config, emit, stream)
 }
 
 func runLoop(ctx context.Context, current *Context, messages *MessageList, config Config, emit EventSink, stream StreamFn) (*MessageList, error) {
@@ -72,11 +47,11 @@ func runLoop(ctx context.Context, current *Context, messages *MessageList, confi
 	emit = func(event Event) error {
 		// Streaming events already hold their provider lock. Subsequent tool,
 		// turn and terminal events may still reference that provider's result.
-		if event.payloadYield != nil || current.assistantStream == nil {
+		if event.locked || current.assistantStream == nil {
 			return sink(event)
 		}
-		return current.assistantStream.SynchronizeYielding(func(yield ai.PayloadYield) error {
-			event.payloadYield, event.payloadAccess = yield, current.assistantStream.Synchronize
+		return synchronized(current.assistantStream, func() error {
+			event.locked = true
 			return sink(event)
 		})
 	}
@@ -171,13 +146,23 @@ func runLoop(ctx context.Context, current *Context, messages *MessageList, confi
 			}
 			if stopReason == "error" || stopReason == "aborted" {
 				last = &Turn{Message: message, ToolResults: toolResults, Context: current, NewMessages: messages}
+				decision := ""
 				if config.FinishTurn != nil {
-					if _, err := config.FinishTurn(ctx, last); err != nil {
+					if decision, err = config.FinishTurn(ctx, last); err != nil {
 						return nil, err
 					}
 				}
 				if err := emit(Event{Type: "turn_end", Message: message, ToolResults: NewList[*ai.Message]()}); err != nil {
 					return nil, err
+				}
+				// A Go host may ask for a failed request to be sent again (a
+				// stream that broke after it started; no tool of this turn
+				// ran). The errored message stays in the transcript, where
+				// every provider conversion skips it. Pi has no such path:
+				// with any other decision its loop ends here.
+				if stopReason == "error" && decision == TurnRetry {
+					explicit = true
+					break
 				}
 				return finish()
 			}
@@ -404,8 +389,8 @@ func requestOptions(config Config) map[string]any {
 func consumeAssistant(ctx context.Context, current *Context, config Config, emit EventSink, response *ai.AssistantMessageEventStream) (*ai.Message, error) {
 	current.assistantStream = response
 	addedPartial, hasPartial := false, false
-	emitPayload := func(event Event, yield ai.PayloadYield) error {
-		event.payloadYield, event.payloadAccess = yield, response.Synchronize
+	emitPayload := func(event Event) error {
+		event.locked = true
 		return emit(event)
 	}
 	settle := func() (*ai.Message, error) {
@@ -418,7 +403,7 @@ func consumeAssistant(ctx context.Context, current *Context, config Config, emit
 		if message == nil {
 			return nil, errors.New("engine: stream has no final assistant message")
 		}
-		err = response.SynchronizeYielding(func(yield ai.PayloadYield) error {
+		err = synchronized(response, func() error {
 			level := config.thinkingLevel()
 			message.ThinkingLevel = &level
 			if addedPartial {
@@ -426,11 +411,11 @@ func consumeAssistant(ctx context.Context, current *Context, config Config, emit
 			} else {
 				current.Messages.Append(message)
 				copy := *message
-				if err := emitPayload(Event{Type: "message_start", Message: &copy}, yield); err != nil {
+				if err := emitPayload(Event{Type: "message_start", Message: &copy}); err != nil {
 					return err
 				}
 			}
-			return emitPayload(Event{Type: "message_end", Message: message}, yield)
+			return emitPayload(Event{Type: "message_end", Message: message})
 		})
 		if err != nil {
 			return nil, err
@@ -450,7 +435,7 @@ func consumeAssistant(ctx context.Context, current *Context, config Config, emit
 		if event.Type == "done" || event.Type == "error" {
 			return settle()
 		}
-		err = response.SynchronizeYielding(func(yield ai.PayloadYield) error {
+		err = synchronized(response, func() error {
 			switch event.Type {
 			case "start":
 				if event.Partial == nil {
@@ -459,7 +444,7 @@ func consumeAssistant(ctx context.Context, current *Context, config Config, emit
 				current.Messages.Append(event.Partial)
 				addedPartial, hasPartial = true, true
 				copy := *event.Partial
-				return emitPayload(Event{Type: "message_start", Message: &copy}, yield)
+				return emitPayload(Event{Type: "message_start", Message: &copy})
 			case "text_start", "text_delta", "text_end", "thinking_start", "thinking_delta", "thinking_end", "toolcall_start", "toolcall_delta", "toolcall_end":
 				if hasPartial {
 					if event.Partial == nil {
@@ -467,7 +452,7 @@ func consumeAssistant(ctx context.Context, current *Context, config Config, emit
 					}
 					current.Messages.setLast(event.Partial)
 					copy := *event.Partial
-					return emitPayload(Event{Type: "message_update", Message: &copy, AssistantMessageEvent: &event}, yield)
+					return emitPayload(Event{Type: "message_update", Message: &copy, AssistantMessageEvent: &event})
 				}
 			}
 			return nil
@@ -479,18 +464,8 @@ func consumeAssistant(ctx context.Context, current *Context, config Config, emit
 	return settle()
 }
 
-func validateContinuation(initial Context) error {
-	messages := initial.Messages.indexedSnapshot()
-	if messages.Len() == 0 {
-		return errors.New("Cannot continue: no messages in context")
-	}
-	tail := messages.Len() - 1
-	message := messages.Get(tail)
-	if message == nil {
-		return jsonjs.PropertyReadError(messages.Has(tail), "context.messages[context.messages.length - 1].role")
-	}
-	if message.Role == "assistant" {
-		return errors.New("Cannot continue from message role: assistant")
-	}
-	return nil
+// synchronized runs fn holding the provider stream's payload lock.
+func synchronized(stream *ai.AssistantMessageEventStream, fn func() error) (err error) {
+	stream.Synchronize(func() { err = fn() })
+	return err
 }

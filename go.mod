@@ -22,7 +22,6 @@ require (
 )
 
 require (
-	github.com/dlclark/regexp2 v1.11.0
 	github.com/klauspost/compress v1.18.5
 	golang.org/x/sys v0.47.0
 )

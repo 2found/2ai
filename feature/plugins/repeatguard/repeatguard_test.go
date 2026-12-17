@@ -154,7 +154,7 @@ func TestRepeatGuard_RejectsBadThresholds(t *testing.T) {
 	}
 	// And composing it surfaces the error rather than installing a guard that
 	// never fires — the whole reason validation is eager.
-	if _, err := agentcore.BuildRegistry(Plugin{Thresholds: []int{1}}); err == nil {
+	if _, err := agentcore.Build(Plugin{Thresholds: []int{1}}); err == nil {
 		t.Fatal("composition must reject an invalid repeat-guard threshold")
 	}
 }

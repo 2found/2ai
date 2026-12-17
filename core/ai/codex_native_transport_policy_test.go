@@ -47,7 +47,7 @@ func TestPiCodexTransportPolicyOracle(t *testing.T) {
 			}
 			for call := 0; call < calls; call++ {
 				if tc.Input.Reset && call > 0 {
-					policy.reset("s")
+					policy.forget("s")
 				}
 				ctx, cancel := context.WithCancel(context.Background())
 				before := attempts
@@ -59,7 +59,6 @@ func TestPiCodexTransportPolicyOracle(t *testing.T) {
 						scenario = tc.Input.Scenarios[attempts]
 					}
 					attempts++
-					policy.recordRequest(session, false, tc.Input.Transport == "" || tc.Input.Transport == "auto" || tc.Input.Transport == "websocket-cached", json.RawMessage(`{"input":[],"store":false}`))
 					if strings.HasPrefix(scenario, "after-") {
 						start()
 					}
@@ -107,10 +106,7 @@ func TestPiCodexTransportPolicyOracle(t *testing.T) {
 				if err != nil {
 					result["error"] = err.Error()
 				}
-				if stats := policy.snapshot(session); stats != nil {
-					result["stats"] = stats
-				}
-				assertPiJSON(t, tc.Expected[call], result)
+				assertPiJSON(t, withoutKey(tc.Expected[call], "stats"), result)
 				cancel()
 			}
 		})

@@ -1,17 +1,16 @@
-// Package sessionquery gives an agent authorized retrieval over its own durable
-// session log.
+// Package sessionquery gives an agent retrieval over its own conversation: the
+// restored native checkpoint plus every message the run adds.
 //
 // It is the read path that makes compaction safe. Compaction is lossy on
 // purpose: once the loop summarizes an older span, the detail is gone from the
-// model's context — but it is still sitting in the append-only log, fully
-// intact. Without a way back in, a long run reasons from a summary of a summary
+// model's context — but the run still holds it, fully intact. Without a way back in, a long run reasons from a summary of a summary
 // and re-runs tools it already ran to recover facts it already had. With this
 // plugin, the context can shrink freely, because anything dropped is one query
 // away.
 //
 // It is deliberately NOT part of compaction (a run may query without ever
-// compacting, and a compacting run need not query), and the fence is the same
-// one spill and jobs use: a query is scoped to the session the run owns.
+// compacting, and a compacting run need not query), and a query is scoped to
+// the run that owns it.
 //
 // Ported from deepseek-harness's session-query capability family
 // (packages/session-query, MIT), whose reference provider is SQLite FTS.
@@ -25,7 +24,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 
 	"golang.org/x/text/runes"
@@ -35,31 +33,11 @@ import (
 	"github.com/2found/2ai/core/agentcore"
 )
 
-// SessionQuery is the retrieval seam. The built-in provider searches the
-// current session's own log; a consumer supplies its own to search across a
-// workspace's sessions.
-//
-// IMPORTANT for cross-session providers: a provider that searches an UNBOUNDED
-// set must be index-backed and fuzzy (this repo's standing search rule —
-// pg_trgm GIN over a normalized key, queried with % / similarity, never a bare
-// ILIKE '%q%' and never a full scan). The built-in provider is exempt only
-// because one session's log is a bounded, already-scoped set.
-type SessionQuery interface {
-	Search(ctx context.Context, req SessionQueryRequest) (SessionQueryResult, error)
-}
-
 // SessionQueryRequest is one retrieval request.
 type SessionQueryRequest struct {
-	// SessionID is the log to search. The loop always sets it to the run's own
-	// session before calling a provider, so a model-supplied value can never
-	// widen the scope.
-	SessionID string
 	// Query is free text. Empty means "return the most recent entries", which is
 	// how a model browses rather than searches.
 	Query string
-	// Kinds filters by entry kind. Empty searches messages only — the model
-	// almost always wants what was said, not bookkeeping entries.
-	Kinds []agentcore.SessionEntryKind
 	// Limit caps the matches returned. 0 uses defaultSessionQueryLimit.
 	Limit int
 	// ExcerptBytes caps each match's excerpt. 0 uses defaultSessionExcerptBytes.
@@ -76,16 +54,12 @@ type SessionQueryResult struct {
 
 // SessionMatch is one hit.
 type SessionMatch struct {
-	SessionID string                     `json:"session_id"`
-	EntryID   string                     `json:"entry_id,omitempty"`
-	Seq       int                        `json:"seq"`
-	Kind      agentcore.SessionEntryKind `json:"kind"`
-	Turn      int                        `json:"turn,omitempty"`
-	Role      agentcore.Role             `json:"role,omitempty"`
-	Excerpt   string                     `json:"excerpt"`
-	CreatedAt time.Time                  `json:"created_at,omitempty"`
-	// Score is the provider's relevance score; higher is better. The built-in
-	// provider scores by matched-token count then recency.
+	Seq     int            `json:"seq"`
+	Turn    int            `json:"turn,omitempty"`
+	Role    agentcore.Role `json:"role,omitempty"`
+	Excerpt string         `json:"excerpt"`
+	// Score is the relevance score; higher is better: matched-token count,
+	// then recency.
 	Score float64 `json:"score,omitempty"`
 }
 
@@ -95,26 +69,16 @@ const (
 	maxSessionQueryLimit       = 50
 )
 
-// Plugin installs retrieval over the durable log.
+// Plugin installs retrieval over the run's own conversation.
 type Plugin struct {
 	// Native enables retrieval over this run's original native checkpoint and
 	// newly appended messages, including detail hidden by request compaction.
+	// false declines every run.
 	Native bool
-	// Provider performs the search. nil uses the built-in provider over the
-	// run's own SessionStore, which therefore requires a durable run.
-	Provider SessionQuery
 	// MaxLimit caps what one query may return regardless of what the model asks
 	// for. 0 uses maxSessionQueryLimit.
 	MaxLimit int
 }
-
-// OwnSession searches the run's own durable log. It needs a durable run and
-// declines any other.
-func OwnSession() Plugin { return Plugin{} }
-
-// Via searches through a caller-supplied provider — use this to reach beyond
-// one session, and make it index-backed (see the SessionQuery contract).
-func Via(q SessionQuery) Plugin { return Plugin{Provider: q} }
 
 // Name identifies the plugin and the extension it installs.
 func (Plugin) Name() string { return "session_query" }
@@ -125,66 +89,58 @@ func (p Plugin) Register(r *agentcore.Registry) error {
 	return nil
 }
 
-// BeginRun resolves the provider for this run.
-//
-// Without a supplied provider AND without a durable session there is nothing to
-// search, so the plugin DECLINES rather than advertising a tool that can only
-// ever answer "nothing" — a tool the model will call, wait for, and learn
-// nothing from is worse than no tool.
-func (p Plugin) BeginRun(_ context.Context, info agentcore.RunInfo) (agentcore.Extension, error) {
-	provider := p.Provider
-	if provider == nil {
-		if info.Durable {
-			provider = &logSessionQuery{store: info.Session}
-		} else if p.Native {
-			provider = &nativeQuery{}
-		} else {
-			return nil, nil
-		}
+// BeginRun builds this run's index. Without Native there is nothing to search,
+// so the plugin DECLINES rather than advertising a tool that can only ever
+// answer "nothing".
+func (p Plugin) BeginRun(_ context.Context, _ agentcore.RunInfo) (agentcore.Extension, error) {
+	if !p.Native {
+		return nil, nil
 	}
 	maxLimit := p.MaxLimit
 	if maxLimit <= 0 {
 		maxLimit = maxSessionQueryLimit
 	}
-	return &queryRun{provider: provider, sessionID: info.SessionID, maxLimit: maxLimit}, nil
+	return &queryRun{maxLimit: maxLimit}, nil
 }
 
-// queryRun is one run's resolved retrieval policy.
+// entry is one message the run has seen, in order.
+type entry struct {
+	seq     int
+	turn    int
+	message agentcore.Message
+}
+
+// queryRun is one run's index and retrieval policy.
 type queryRun struct {
-	provider  SessionQuery
-	sessionID string
-	maxLimit  int
+	maxLimit int
+	mu       sync.RWMutex
+	entries  []entry
 }
 
+// ObserveMessages indexes the restored checkpoint, host input and every
+// appended message, so compaction cannot hide them from the search.
 func (r *queryRun) ObserveMessages(_ context.Context, phase agentcore.ObservePhase, turn int, messages []agentcore.Message) {
-	if q, ok := r.provider.(*nativeQuery); ok {
-		if phase != agentcore.PhaseRestore && phase != agentcore.PhaseExternalInput && phase != agentcore.PhaseAppend {
-			return
-		}
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		if phase == agentcore.PhaseRestore {
-			q.entries = nil
-		}
-		for _, message := range messages {
-			message := message
-			q.entries = append(q.entries, agentcore.SessionEntry{Kind: agentcore.EntryMessage, Seq: len(q.entries) + 1, Turn: turn, Message: &message})
-		}
+	if phase != agentcore.PhaseRestore && phase != agentcore.PhaseExternalInput && phase != agentcore.PhaseAppend {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if phase == agentcore.PhaseRestore {
+		r.entries = nil
+	}
+	for _, message := range messages {
+		r.entries = append(r.entries, entry{seq: len(r.entries) + 1, turn: turn, message: message})
 	}
 }
 
-type nativeQuery struct {
-	mu      sync.RWMutex
-	entries []agentcore.SessionEntry
-}
-
-func (q *nativeQuery) Search(ctx context.Context, req SessionQueryRequest) (SessionQueryResult, error) {
+// Search ranks this run's messages against the request.
+func (r *queryRun) Search(ctx context.Context, req SessionQueryRequest) (SessionQueryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return SessionQueryResult{}, err
 	}
-	q.mu.RLock()
-	defer q.mu.RUnlock()
-	return searchEntries(q.entries, req), nil
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return searchEntries(r.entries, req), nil
 }
 
 // Name identifies the extension in composition diagnostics.
@@ -194,36 +150,16 @@ func (*queryRun) Name() string { return "session_query" }
 func (r *queryRun) Tools() []agentcore.Tool { return []agentcore.Tool{&sessionQueryTool{policy: r}} }
 
 // SelfGated exempts session_query from the permission gate: it reads this run's
-// OWN log — text this agent already produced and was already shown — so it
-// grants no capability the agent has not already exercised. The loop pins
-// SessionID to the run's own before every call, so a model-supplied value
-// cannot widen the scope.
+// OWN conversation — text this agent already produced and was already shown —
+// so it grants no capability the agent has not already exercised.
 func (*sessionQueryTool) SelfGated() bool { return true }
 
-// logSessionQuery is the built-in provider: a bounded scan of one session's own
-// append-only log. Bounded is the operative word — this is a single session's
-// entries, already scoped, so a scan is the right shape here and only here.
-type logSessionQuery struct {
-	store agentcore.SessionStore
-}
-
-// Search folds the log into ranked matches. Matching is token-AND over
+// searchEntries is a bounded scan of one run's own messages: already scoped,
+// so a scan is the right shape here and only here. Matching is token-AND over
 // accent-folded, case-folded text: a query for "doanh thu" finds "Doanh Thu"
 // and "doanh-thu", because a model that half-remembers a phrase should still
-// find it. Exact substring matching would miss all of those.
-func (q *logSessionQuery) Search(ctx context.Context, req SessionQueryRequest) (SessionQueryResult, error) {
-	log, err := q.store.Log(ctx, req.SessionID)
-	if err != nil {
-		return SessionQueryResult{}, err
-	}
-	return searchEntries(log, req), nil
-}
-
-func searchEntries(log []agentcore.SessionEntry, req SessionQueryRequest) SessionQueryResult {
-	kinds := map[agentcore.SessionEntryKind]bool{}
-	for _, k := range req.Kinds {
-		kinds[k] = true
-	}
+// find it.
+func searchEntries(log []entry, req SessionQueryRequest) SessionQueryResult {
 	tokens := foldTokens(req.Query)
 	excerpt := req.ExcerptBytes
 	if excerpt <= 0 {
@@ -233,17 +169,7 @@ func searchEntries(log []agentcore.SessionEntry, req SessionQueryRequest) Sessio
 	var out []SessionMatch
 	searched := 0
 	for _, e := range log {
-		if len(kinds) == 0 {
-			// Default scope: what was actually said. Bookkeeping entries
-			// (model changes, leaves, tool-disable records) are noise to a model
-			// trying to remember a fact.
-			if e.Kind != agentcore.EntryMessage {
-				continue
-			}
-		} else if !kinds[e.Kind] {
-			continue
-		}
-		text := entryText(e)
+		text := e.message.Content
 		if text == "" {
 			continue
 		}
@@ -252,20 +178,13 @@ func searchEntries(log []agentcore.SessionEntry, req SessionQueryRequest) Sessio
 		if !ok {
 			continue
 		}
-		m := SessionMatch{
-			SessionID: req.SessionID,
-			EntryID:   e.ID,
-			Seq:       e.Seq,
-			Kind:      e.Kind,
-			Turn:      e.Turn,
-			Excerpt:   agentcore.TruncateMiddle(text, excerpt),
-			CreatedAt: e.CreatedAt,
-			Score:     score,
-		}
-		if e.Message != nil {
-			m.Role = e.Message.Role
-		}
-		out = append(out, m)
+		out = append(out, SessionMatch{
+			Seq:     e.seq,
+			Turn:    e.turn,
+			Role:    e.message.Role,
+			Excerpt: agentcore.TruncateMiddle(text, excerpt),
+			Score:   score,
+		})
 	}
 
 	// Rank by score, then most recent first — a tie between two equally relevant
@@ -284,20 +203,6 @@ func searchEntries(log []agentcore.SessionEntry, req SessionQueryRequest) Sessio
 		out = out[:limit]
 	}
 	return SessionQueryResult{Matches: out, Searched: searched}
-}
-
-// entryText renders the searchable text of an entry.
-func entryText(e agentcore.SessionEntry) string {
-	switch {
-	case e.Message != nil && e.Message.Content != "":
-		return e.Message.Content
-	case e.Summary != "":
-		return e.Summary
-	case e.Goal != "":
-		return e.Goal
-	default:
-		return ""
-	}
 }
 
 // scoreTokens reports whether text matches every query token, and how strongly.
@@ -351,8 +256,8 @@ func foldText(s string) string {
 }
 
 // sessionQueryToolName is the built-in tool. Like read_skill / read_spill /
-// job_* it bypasses the permission gate: the loop pins the request to the run's
-// OWN session id, so it can only return text this session already produced.
+// job it bypasses the permission gate: it can only return text this run
+// already produced or was given.
 const sessionQueryToolName = "session_query"
 
 // sessionQueryTool is the model-facing retrieval tool.
@@ -390,7 +295,7 @@ func (t *sessionQueryTool) Schema() agentcore.ToolSchema {
 }
 
 func (t *sessionQueryTool) Run(ctx context.Context, args string) (string, error) {
-	if t.policy == nil || t.policy.provider == nil {
+	if t.policy == nil {
 		return "", errNoSessionQuery
 	}
 	var in struct {
@@ -409,12 +314,7 @@ func (t *sessionQueryTool) Run(ctx context.Context, args string) (string, error)
 	if limit > t.policy.maxLimit {
 		limit = t.policy.maxLimit
 	}
-	// The fence: the session id comes from the run, never from the model.
-	res, err := t.policy.provider.Search(ctx, SessionQueryRequest{
-		SessionID: t.policy.sessionID,
-		Query:     in.Query,
-		Limit:     limit,
-	})
+	res, err := t.policy.Search(ctx, SessionQueryRequest{Query: in.Query, Limit: limit})
 	if err != nil {
 		return "", err
 	}
@@ -432,12 +332,9 @@ func renderSessionMatches(query string, res SessionQueryResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d match(es) of %d searched entries:\n", len(res.Matches), res.Searched)
 	for _, m := range res.Matches {
-		fmt.Fprintf(&b, "\n--- turn %d, %s", m.Turn, m.Kind)
+		fmt.Fprintf(&b, "\n--- turn %d, message", m.Turn)
 		if m.Role != "" {
 			fmt.Fprintf(&b, " (%s)", m.Role)
-		}
-		if !m.CreatedAt.IsZero() {
-			fmt.Fprintf(&b, " at %s", m.CreatedAt.UTC().Format(time.RFC3339))
 		}
 		b.WriteString("\n")
 		b.WriteString(m.Excerpt)
@@ -446,6 +343,6 @@ func renderSessionMatches(query string, res SessionQueryResult) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// errNoSessionQuery is returned when the tool runs without a resolved provider,
-// which should be impossible (the loop only registers it with one).
+// errNoSessionQuery is returned when the tool runs without its run, which
+// should be impossible (the loop only registers it with one).
 var errNoSessionQuery = errors.New("agentcore: session query is not configured for this run")

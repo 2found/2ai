@@ -122,9 +122,6 @@ type Plugin struct {
 	OnNotes func(ctx context.Context, notes []Note, delivered bool)
 }
 
-// Of wraps a reviewer with the default bounds.
-func Of(r Reviewer) Plugin { return Plugin{Reviewer: r} }
-
 // Name identifies the plugin and the extension it installs.
 func (Plugin) Name() string { return "advisor" }
 

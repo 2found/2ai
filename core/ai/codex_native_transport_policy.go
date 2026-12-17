@@ -13,41 +13,23 @@ import (
 type codexTransportPolicy struct {
 	mu       sync.Mutex
 	fallback map[string]bool
-	stats    map[string]*CodexWebSocketDebugStats
 }
 
 func newCodexTransportPolicy() *codexTransportPolicy {
-	return &codexTransportPolicy{fallback: map[string]bool{}, stats: map[string]*CodexWebSocketDebugStats{}}
+	return &codexTransportPolicy{fallback: map[string]bool{}}
 }
 func (p *codexTransportPolicy) disabled(session string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return session != "" && p.fallback[session]
 }
-func (p *codexTransportPolicy) recordFailure(session string, err error) {
+func (p *codexTransportPolicy) recordFailure(session string) {
 	if session == "" {
 		return
 	}
 	p.mu.Lock()
 	p.fallback[session] = true
-	stats := p.statsLocked(session)
-	stats.WebSocketFailures++
-	message := err.Error()
-	stats.LastWebSocketError = &message
-	active := true
-	stats.WebSocketFallbackActive = &active
 	p.mu.Unlock()
-}
-func (p *codexTransportPolicy) reset(session string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if session == "" {
-		clear(p.fallback)
-		clear(p.stats)
-	} else {
-		delete(p.fallback, session)
-		delete(p.stats, session)
-	}
 }
 func codexNonTransportError(err error) bool {
 	var api *codexAPIError
@@ -63,7 +45,6 @@ func (p *codexTransportPolicy) run(ctx context.Context, session, transport strin
 		return true, nil
 	}
 	if p.disabled(session) {
-		p.recordFallback(session)
 		if onFallback != nil {
 			onFallback()
 		}
@@ -105,11 +86,10 @@ func (p *codexTransportPolicy) run(ctx context.Context, session, transport strin
 		if onFailure != nil {
 			onFailure(err, started)
 		}
-		p.recordFailure(session, err)
+		p.recordFailure(session)
 		if started {
 			return false, err
 		}
-		p.recordFallback(session)
 		if onFallback != nil {
 			onFallback()
 		}
@@ -123,7 +103,7 @@ func runCodexWebSocketTransport(ctx context.Context, policy *codexTransportPolic
 	controls, _ := samplingObject(options.Options)
 	transport := samplingString(controls["transport"])
 	return policy.run(ctx, session, transport, func(start func()) error {
-		if err := processCodexWebSocketStarted(ctx, cache, session, account, connect, body, rawModel, acc, options, idle, start, policy); err != nil {
+		if err := processCodexWebSocketStarted(ctx, cache, session, account, connect, body, rawModel, acc, options, idle, start); err != nil {
 			return err
 		}
 		if ctx.Err() != nil {

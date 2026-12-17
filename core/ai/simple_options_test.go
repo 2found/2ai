@@ -70,7 +70,7 @@ func TestPiSimpleOptionsOracle(t *testing.T) {
 			rawOptions, _ := json.Marshal(options)
 			transcript := NormalizeContext(tc.Input.Context)
 			before, _ := json.Marshal(transcript)
-			prepared, err := BuildOpenAICompletionsSimpleOptions(rawModel, transcript, rawOptions)
+			prepared, err := testBuildOpenAICompletionsSimpleOptions(rawModel, transcript, rawOptions)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +82,7 @@ func TestPiSimpleOptionsOracle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			levels, err := GetSupportedThinkingLevels(rawModel)
+			levels, err := testSupportedThinkingLevels(rawModel)
 			if err != nil {
 				t.Fatal(err)
 			}

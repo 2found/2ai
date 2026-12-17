@@ -40,15 +40,12 @@ import (
 //     there is no container to route through the egress proxy.
 //   - MemoryMB / CPUs / PidsLimit are not enforceable; only the timeout is.
 //   - Image is meaningless and ignored.
-//   - Session is ignored: the host filesystem already persists across calls, so
-//     a persistent tool needs no session container to keep its state.
+//   - Session is ignored: the host filesystem already persists across calls.
 //
 // So: HostSandbox is the right substrate for an embedded or local consumer of
 // this package (a CLI on a developer's machine, a single-tenant deployment
 // where the agent is already trusted with the box). It is the wrong substrate
-// for a hosted, multi-tenant deployment running model-authored commands, which
-// is why internal/runtime keeps the shell/computer/browser tools gated on a
-// real sandbox being wired.
+// for a hosted, multi-tenant deployment running model-authored commands.
 type HostSandbox struct{}
 
 // NewHostSandbox returns the host execution substrate. The zero value is

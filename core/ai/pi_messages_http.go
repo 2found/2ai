@@ -36,6 +36,18 @@ type PiMessagesStreamOptions struct {
 	ErrorStack            func(error) string
 }
 
+// AnthropicClientError retains the status/headers of an Anthropic client
+// failure. Status zero denotes an unspecified status (for example a connection
+// failure). Native transports no longer produce it; hosts that still match it
+// with errors.As keep compiling.
+type AnthropicClientError struct {
+	Status  int
+	Headers http.Header
+	Message string
+}
+
+func (e *AnthropicClientError) Error() string { return e.Message }
+
 type PiMessagesResponseError struct {
 	Message           string
 	Code              *string

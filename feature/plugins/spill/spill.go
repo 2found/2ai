@@ -74,7 +74,7 @@ func (p Plugin) BeginRun(_ context.Context, info agentcore.RunInfo) (agentcore.E
 	for _, name := range p.ExcludeTools {
 		exclude[name] = true
 	}
-	return &spillRun{store: p.Store, sessionID: info.SessionID, maxInline: max, exclude: exclude}, nil
+	return &spillRun{store: p.Store, maxInline: max, exclude: exclude}, nil
 }
 
 // To builds a plugin that spills into the given store, using the run's
@@ -85,7 +85,6 @@ func To(store SpillStore) Plugin { return Plugin{Store: store} }
 // loop actually talks to.
 type spillRun struct {
 	store     SpillStore
-	sessionID string
 	maxInline int
 	exclude   map[string]bool
 }
@@ -94,7 +93,7 @@ type spillRun struct {
 func (*spillRun) Name() string { return "spill" }
 
 func (r *spillRun) ArchiveToolResult(ctx context.Context, call agentcore.ToolCall, text string) (string, error) {
-	record, err := r.store.SaveText(ctx, SpillRequest{SessionID: r.sessionID, ToolName: call.Name, CallID: call.ID, Label: "context", Content: text})
+	record, err := r.store.SaveText(ctx, SpillRequest{ToolName: call.Name, CallID: call.ID, Label: "context", Content: text})
 	return record.Locator, err
 }
 
@@ -171,9 +170,9 @@ type SpillStore interface {
 
 // SpillRequest is one request to persist an oversized tool result.
 type SpillRequest struct {
-	// SessionID is the save-time storage namespace AND the fence: read_spill
-	// only serves a locator minted for the reading run's session, so one agent
-	// can never read another's spilled output by guessing a locator.
+	// SessionID is an optional storage namespace a host may set when it saves
+	// directly. The plugin leaves it empty: a store is scoped to one
+	// conversation by the host, and that scope is the fence.
 	SessionID string
 	// ToolName and CallID identify the call that produced the text. Descriptive
 	// (naming, audit) — never interpreted for access control.
@@ -224,13 +223,14 @@ const defaultSpillReadLimit = 8 * 1024
 // readSpillToolName is the built-in retrieval tool's name. Like read_skill it
 // bypasses the permission gate: it can only return text THIS session already
 // produced and had truncated away, so it grants no capability the agent did not
-// already exercise. The session fence in the store is what makes that true.
+// already exercise. The conversation scope of the store makes that true.
 const readSpillToolName = "read_spill"
 
 // SpillOwner is an optional SpillStore capability: a store that can answer
-// whether a locator was minted for a given session lets the loop enforce the
-// fence before it ever calls ReadText. A store that does not implement it is
-// trusted to scope locators itself (it was handed the session id at save time).
+// whether a locator was minted for a namespace lets read_spill refuse a foreign
+// locator before it ever calls ReadText. The plugin asks for the empty
+// namespace it saves under; a store that does not implement it is trusted to
+// scope locators itself.
 type SpillOwner interface {
 	OwnsSpill(locator, sessionID string) bool
 }
@@ -240,7 +240,6 @@ type SpillOwner interface {
 // the caller should fall back to the loop's truncation.
 func (p *spillRun) apply(ctx context.Context, call agentcore.ToolCall, out string) (string, string) {
 	rec, err := p.store.SaveText(ctx, SpillRequest{
-		SessionID:     p.sessionID,
 		ToolName:      call.Name,
 		CallID:        call.ID,
 		Label:         "result",
@@ -487,7 +486,7 @@ func (t *readSpillTool) Run(ctx context.Context, args string) (string, error) {
 	// cannot is trusted to scope its own locators (an external store keys them
 	// under the session prefix it was handed at save time).
 	if owner, ok := t.policy.store.(SpillOwner); ok {
-		if !owner.OwnsSpill(in.Locator, t.policy.sessionID) {
+		if !owner.OwnsSpill(in.Locator, "") {
 			return "", ErrSpillNotFound
 		}
 	}

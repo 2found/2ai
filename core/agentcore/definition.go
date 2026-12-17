@@ -1,7 +1,6 @@
 package agentcore
 
 import (
-	"context"
 	"fmt"
 	"strings"
 )
@@ -21,10 +20,6 @@ type Skill struct {
 	Enabled     bool   `json:"enabled"`
 }
 
-// SkillLoader fills selected skills with their full content only when needed.
-// The runtime may pass nil when skills are already fully materialized.
-type SkillLoader func(ctx context.Context, ids []string) (map[string]string, error)
-
 // AgentDefinition is the complete user-authored description of one agent: the
 // stable identity (Soul), the changeable mission/context (Agents), and the
 // on-demand skills. Tools, hooks, permission, and memory are bound at the Agent
@@ -37,9 +32,8 @@ type AgentDefinition struct {
 	// its rules for this kind of run), placed after Agents in the same
 	// section. It is not held to the authored budget: the host composes it
 	// from bounded parts of its own, and a long mission must not cut it off.
-	Host        string
-	Skills      []Skill     // headers selected by description match; body loads on demand
-	SkillLoader SkillLoader // optional deferred content loader for selected skills
+	Host   string
+	Skills []Skill // headers advertised up front; read_skill returns a body on demand
 	// ResponseFormatting replaces the system prompt's "# Response formatting"
 	// section. Empty keeps DefaultResponseFormatting, which offers ```chart
 	// fences; a host whose surfaces draw no charts passes
@@ -112,5 +106,5 @@ func (d AgentDefinition) enabledSkills() []Skill {
 // whether a definition seam is actually being claimed.
 func (d AgentDefinition) IsZero() bool {
 	return d.ScopeID == "" && d.Soul == "" && d.Agents == "" && d.Host == "" &&
-		len(d.Skills) == 0 && d.SkillLoader == nil
+		len(d.Skills) == 0
 }

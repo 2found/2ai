@@ -50,7 +50,7 @@ keep deployments pinned to that version. Import packages such as
 | `core/agentcore/engine` | Low-level native loop and event streams | [Engine](core/agentcore/engine/README.md) |
 | `core/agentcore/host` | Checkpoints and reusable host utilities | `go doc ./core/agentcore/host` |
 | `feature/plugins` | Goals, memory, todo, jobs, subagents, tool search and guards | [Plugins](feature/plugins/README.md) |
-| `core/telemetry`, `core/telemetry/export`, `feature/telemetry/llm` | Span recording and settled model traces | [Telemetry](core/telemetry/README.md) |
+| `core/telemetry`, `core/telemetry/export` | Span recording and settled span export | [Telemetry](core/telemetry/README.md) |
 | `feature/mcp`, `feature/mcp/oauth` | MCP client over streamable HTTP (JSON/SSE, session, size cap, typed 401) and pure OAuth 2.1 helpers (discovery, PKCE, dynamic registration, token exchange) | [MCP](feature/mcp/README.md) |
 | `compose/mcptools` | MCP servers as deferred tool groups behind `tool_search` | [MCP tools](compose/mcptools/README.md) |
 | `feature/credential` | In-memory host vault and secret references | `go doc ./feature/credential` |
@@ -58,8 +58,6 @@ keep deployments pinned to that version. Import packages such as
 | `feature/sandbox/osbox` | OS sandbox backend: Seatbelt on macOS, bubblewrap on Linux, egress allowlist | `go doc ./feature/sandbox/osbox` |
 | `core/jsonjs` | Lossless JSON and shared value identity | `go doc ./core/jsonjs` |
 | `compose/preset` | The default plugin set in one call | [Preset](compose/preset/README.md) |
-| `test/agentcore` | Native session fixtures for consumer tests | `go doc ./test/agentcore` |
-| `test/telemetry` | Conformance cases for telemetry adapters | `go doc ./test/telemetry` |
 
 The first path element is the layer: `core` imports only `core`, a `feature`
 imports `core` and never another feature, `compose` assembles features, and
@@ -133,7 +131,10 @@ so consumers build independently. AgentRay application and analytics code remain
 in their own repository.
 
 [MIT](LICENSE), with original notices preserved. Derived Pi, TypeBox,
-partial-json and Unicode components retain their own notices beside the code;
-[Pi provenance](third_party/pi/README.md) records upstream source hashes.
+partial-json and Unicode components retain their own notices beside the code
+(`LICENSE.pi` in `core/ai`, `core/agentcore/engine` and `core/telemetry`). The
+Pi port derives from
+[earendil-works/pi](https://github.com/earendil-works/pi/tree/eeac84ca92498ac18b6832754d01aef1d3c5f654)
+at commit `eeac84ca`.
 
 A [2found](https://2found.dev) project. **From idea to company.**

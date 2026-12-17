@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/2found/2ai/core/ai"
 )
@@ -26,16 +25,10 @@ import (
 // composition is a function call — so the whole mechanism is readable in one
 // file and costs nothing at run time.
 //
-// Two properties are worth the machinery, and they are the ones Cordis exists
-// for:
-//
-//  1. Replaceability. A seam has exactly one provider and a plugin that
-//     registers it declares so. Swapping the model, the spill store, or the
-//     permission gate is a one-line change to a plugin list, not a fork of the
-//     loop.
-//  2. Reversibility. Registrations are effects owned by the plugin that made
-//     them, so Unload unwinds a plugin cleanly. That is what makes a plugin
-//     testable in isolation and a composition safe to build up and tear down.
+// The property worth the machinery is replaceability: a seam has exactly one
+// provider and a plugin that registers it declares so. Swapping the model, the
+// spill store, or the permission gate is a one-line change to a plugin list,
+// not a fork of the loop.
 
 // Plugin contributes capabilities to a Registry.
 //
@@ -76,26 +69,19 @@ const (
 // or duplicated provider is a compile-time-shaped error rather than a runtime
 // lookup failure, and reading the registry needs no type assertions.
 type Registry struct {
-	// current is the plugin being registered, used to attribute effects.
+	// current is the plugin being registered, named in conflict errors.
 	current string
-	// effects records what each plugin registered, so Unload can unwind it.
-	effects map[string][]func()
-	// order is plugin registration order, for diagnostics.
-	order []string
+	// names are the registered plugins, so a duplicate name is refused.
+	names map[string]bool
 
 	// --- capability seams: exactly one provider each -----------------------
 	seams map[string]string // seam name -> plugin that claimed it
 
-	provider          LLMProvider
-	nativeProvider    *ai.FallbackProvider
-	model             string
-	tools             *ToolSet
-	policy            Policy
-	memory            MemoryStore
-	session           SessionStore
-	sessionID         string
-	providerSession   *ProviderSession
-	providerSessionID string
+	nativeProvider *ai.FallbackProvider
+	model          string
+	tools          *ToolSet
+	policy         Policy
+	memory         MemoryStore
 
 	// --- configuration contributed by plugins ------------------------------
 	limits Limits
@@ -105,9 +91,7 @@ type Registry struct {
 	definition        AgentDefinition
 	compaction        CompactionSettings
 	compactionModel   *ai.FallbackProvider
-	escalation        []ModelRung
 	contextWindow     int
-	modelCapabilities ModelCapabilities
 	retry             RetryPolicy
 	goal              string
 	maxTokens         int
@@ -117,52 +101,21 @@ type Registry struct {
 	parallelToolCalls *bool
 	cacheKey          string
 	cacheRetention    string
-	promptResume      bool
-	seedDisabled      []string
 	schemaTransform   func(ToolSchema) ToolSchema
 
-	budgetGate      func(ctx context.Context, u Usage) bool
-	stepGate        func(ctx context.Context, turn int) error
-	prepareNextTurn func(ctx context.Context, state TurnState) TurnState
-	getSteering     func(ctx context.Context) []Message
-	getFollowUp     func(ctx context.Context) []Message
-	extensions      []registered[ExtensionFactory]
-	refreshKey      func(ctx context.Context, provider string) (string, error)
+	budgetGate  func(ctx context.Context, u Usage) bool
+	getSteering func(ctx context.Context) []Message
+	extensions  []ExtensionFactory
 	// toolOwners names the plugin that added each tool, for collision errors.
 	toolOwners map[string]string
 
 	// --- extension points: many listeners, explicitly ordered --------------
 	hooks []prioritizedHooks
-	// nextSeq numbers additive registrations so each undo removes exactly its
-	// own entry, whatever order plugins are unloaded in.
-	nextSeq int
-}
-
-// registered is one additive contribution tagged with its registration number.
-type registered[T any] struct {
-	seq   int
-	value T
-}
-
-func values[T any](list []registered[T]) []T {
-	out := make([]T, len(list))
-	for i, r := range list {
-		out[i] = r.value
-	}
-	return out
-}
-
-// seq returns the next registration number.
-func (r *Registry) seq() int {
-	r.nextSeq++
-	return r.nextSeq
 }
 
 // prioritizedHooks is one plugin's hook contribution with its ordering key.
 type prioritizedHooks struct {
-	plugin   string
 	priority Priority
-	seq      int // registration order, to break priority ties deterministically
 	hooks    Hooks
 }
 
@@ -170,7 +123,7 @@ type prioritizedHooks struct {
 // plugin only has to override what it actually changes.
 func newRegistry() *Registry {
 	return &Registry{
-		effects:    map[string][]func(){},
+		names:      map[string]bool{},
 		seams:      map[string]string{},
 		tools:      NewToolSet(),
 		limits:     DefaultLimits(),
@@ -193,11 +146,6 @@ func (r *Registry) claim(seam string) error {
 	return nil
 }
 
-// onUnload registers an undo for the effect just applied.
-func (r *Registry) onUnload(undo func()) {
-	r.effects[r.current] = append(r.effects[r.current], undo)
-}
-
 // --- seam setters --------------------------------------------------------
 //
 // This is the plugin API. Everything a plugin can contribute goes through one
@@ -206,38 +154,26 @@ func (r *Registry) onUnload(undo func()) {
 // and what lets a plugin outside this repo be a first-class citizen.
 //
 // Each seam setter returns an error when the seam is already claimed, so a
-// composition mistake surfaces at Build time naming both plugins. Each also
-// records its undo, so Unload restores the previous value.
+// composition mistake surfaces at Build time naming both plugins.
 
-// setSeam is the one implementation behind every seam setter: claim, assign,
-// record the undo. Written once so a new seam cannot forget its reversibility.
+// setSeam is the one implementation behind every seam setter: claim, assign.
 func setSeam[T any](r *Registry, seam string, field *T, val T) error {
 	if err := r.claim(seam); err != nil {
 		return err
 	}
-	prev := *field
 	*field = val
-	r.onUnload(func() { *field = prev; delete(r.seams, seam) })
 	return nil
 }
 
 // --- spine ---
 
-// SetModel installs the primary provider and model.
-func (r *Registry) SetModel(p LLMProvider, model string) error {
+// SetModel names the primary model.
+func (r *Registry) SetModel(model string) error {
 	if err := r.claim("model"); err != nil {
 		return err
 	}
-	prevP, prevM := r.provider, r.model
-	r.provider, r.model = p, model
-	r.onUnload(func() { r.provider, r.model = prevP, prevM; delete(r.seams, "model") })
+	r.model = model
 	return nil
-}
-
-// SetEscalation installs the ordered fallback ladder tried when the primary
-// rung errors.
-func (r *Registry) SetEscalation(rungs []ModelRung) error {
-	return setSeam(r, "escalation", &r.escalation, rungs)
 }
 
 // SetContextWindow declares the primary model's input window in tokens, which
@@ -249,21 +185,10 @@ func (r *Registry) SetContextWindow(tokens int) error {
 	return setSeam(r, "context_window", &r.contextWindow, tokens)
 }
 
-// SetModelCapabilities installs live/configured facts for the primary model.
-func (r *Registry) SetModelCapabilities(c ModelCapabilities) error {
-	return setSeam(r, "model_capabilities", &r.modelCapabilities, c)
-}
-
 // SetRetry overrides the same-model backoff policy applied before escalation.
 // Zero fields are filled from DefaultRetryPolicy().
 func (r *Registry) SetRetry(p RetryPolicy) error {
 	return setSeam(r, "retry", &r.retry, p.Normalized())
-}
-
-// SetRefreshKey installs the per-turn API-key resolver for rotating BYO
-// credentials.
-func (r *Registry) SetRefreshKey(fn func(ctx context.Context, provider string) (string, error)) error {
-	return setSeam(r, "refresh_key", &r.refreshKey, fn)
 }
 
 // SetMaxTokens caps the model's output tokens per turn (0 = provider default).
@@ -298,9 +223,7 @@ func (r *Registry) SetPromptCache(key, retention string) error {
 	if err := r.claim("prompt_cache"); err != nil {
 		return err
 	}
-	prevK, prevR := r.cacheKey, r.cacheRetention
 	r.cacheKey, r.cacheRetention = key, retention
-	r.onUnload(func() { r.cacheKey, r.cacheRetention = prevK, prevR; delete(r.seams, "prompt_cache") })
 	return nil
 }
 
@@ -339,52 +262,6 @@ func (r *Registry) SetBudgetGate(fn func(ctx context.Context, u Usage) bool) err
 	return setSeam(r, "budget_gate", &r.budgetGate, fn)
 }
 
-// SetStepGate installs the pause-before-each-turn hook.
-func (r *Registry) SetStepGate(fn func(ctx context.Context, turn int) error) error {
-	return setSeam(r, "step_gate", &r.stepGate, fn)
-}
-
-// --- durability and context ---
-
-// SetSession installs durability.
-func (r *Registry) SetSession(s SessionStore, id string, resume bool) error {
-	if err := r.claim("session"); err != nil {
-		return err
-	}
-	prevS, prevID, prevR := r.session, r.sessionID, r.promptResume
-	r.session, r.sessionID, r.promptResume = s, id, resume
-	r.onUnload(func() {
-		r.session, r.sessionID, r.promptResume = prevS, prevID, prevR
-		delete(r.seams, "session")
-	})
-	return nil
-}
-
-// SetProviderSession installs provider-private state for a logical
-// conversation. It is separate from SetSession because provider affinity spans
-// run logs and remains useful when durable logging is disabled.
-func (r *Registry) SetProviderSession(s *ProviderSession, id string) error {
-	if s == nil {
-		return fmt.Errorf("agentcore: plugin %q cannot install a nil provider session", r.current)
-	}
-	if err := r.claim("provider_session"); err != nil {
-		return err
-	}
-	prevS, prevID := r.providerSession, r.providerSessionID
-	r.providerSession, r.providerSessionID = s, id
-	r.onUnload(func() {
-		r.providerSession, r.providerSessionID = prevS, prevID
-		delete(r.seams, "provider_session")
-	})
-	return nil
-}
-
-// SetSeedDisabledTools pre-disables tools for this run's circuit breaker, so a
-// tool that was broken in a crashed run stays disabled across a resume.
-func (r *Registry) SetSeedDisabledTools(names []string) error {
-	return setSeam(r, "seed_disabled_tools", &r.seedDisabled, names)
-}
-
 // SetMemory installs the working-memory store.
 func (r *Registry) SetMemory(m MemoryStore) error { return setSeam(r, "memory", &r.memory, m) }
 
@@ -413,17 +290,6 @@ func (r *Registry) SetSteeringSource(fn func(ctx context.Context) []Message) err
 	return setSeam(r, "steering", &r.getSteering, fn)
 }
 
-// SetFollowUpSource installs the follow-up queue, drained when the run would
-// otherwise end.
-func (r *Registry) SetFollowUpSource(fn func(ctx context.Context) []Message) error {
-	return setSeam(r, "follow_up", &r.getFollowUp, fn)
-}
-
-// SetPrepareNextTurn installs the per-turn save-point hook.
-func (r *Registry) SetPrepareNextTurn(fn func(ctx context.Context, state TurnState) TurnState) error {
-	return setSeam(r, "prepare_next_turn", &r.prepareNextTurn, fn)
-}
-
 // AddExtension contributes a run capability. Unlike a seam this is additive
 // and unkeyed — several extensions may intercept the same point and they
 // compose in registration order — because a capability is not a slot: two
@@ -437,11 +303,7 @@ func (r *Registry) AddExtension(f ExtensionFactory) {
 	if f == nil {
 		return
 	}
-	seq := r.seq()
-	r.extensions = append(r.extensions, registered[ExtensionFactory]{seq: seq, value: f})
-	r.onUnload(func() {
-		r.extensions = slices.DeleteFunc(r.extensions, func(e registered[ExtensionFactory]) bool { return e.seq == seq })
-	})
+	r.extensions = append(r.extensions, f)
 }
 
 // AddTools contributes tools to the run's registry. Unlike a seam this is
@@ -460,20 +322,12 @@ func (r *Registry) AddTools(tools ...Tool) error {
 		}
 		return fmt.Errorf("agentcore: plugin %q: %w", r.current, err)
 	}
-	var names []string
 	for _, t := range tools {
 		if t != nil {
-			names = append(names, t.Name())
 			r.toolOwners[t.Name()] = r.current
 		}
 	}
 	r.tools = next
-	r.onUnload(func() {
-		r.tools = r.tools.without(names...)
-		for _, name := range names {
-			delete(r.toolOwners, name)
-		}
-	})
 	return nil
 }
 
@@ -481,74 +335,32 @@ func (r *Registry) AddTools(tools ...Tool) error {
 // in priority order, ties broken by registration order, so behavior never
 // depends on how the plugin list happened to be sorted.
 func (r *Registry) AddHooks(p Priority, h Hooks) {
-	seq := r.seq()
-	r.hooks = append(r.hooks, prioritizedHooks{plugin: r.current, priority: p, seq: seq, hooks: h})
-	r.onUnload(func() {
-		r.hooks = slices.DeleteFunc(r.hooks, func(e prioritizedHooks) bool { return e.seq == seq })
-	})
+	r.hooks = append(r.hooks, prioritizedHooks{priority: p, hooks: h})
 }
 
-// Plugins returns the names of registered plugins in registration order.
-func (r *Registry) Plugins() []string { return append([]string{}, r.order...) }
-
-// Provider returns the seam owner for diagnostics ("" when unclaimed).
-func (r *Registry) Provider(seam string) string { return r.seams[seam] }
-
-// Unload reverses everything a plugin registered, in any order relative to
-// other plugins: every undo removes exactly its own contribution. It is the
-// property that makes a plugin composable: a plugin you can add but not remove
-// is a patch.
-func (r *Registry) Unload(name string) error {
-	undos, ok := r.effects[name]
-	if !ok {
-		return fmt.Errorf("agentcore: no plugin named %q is loaded", name)
-	}
-	// Unwind in reverse so later effects come off before the ones they built on.
-	for i := len(undos) - 1; i >= 0; i-- {
-		undos[i]()
-	}
-	delete(r.effects, name)
-	for i, n := range r.order {
-		if n == name {
-			r.order = append(r.order[:i], r.order[i+1:]...)
-			break
-		}
-	}
-	return nil
-}
-
-// register runs one plugin with effect attribution.
+// register runs one plugin, naming it in any conflict it causes.
 func (r *Registry) register(p Plugin) error {
 	name := p.Name()
 	if name == "" {
 		return errors.New("agentcore: a plugin must have a name")
 	}
-	if _, dup := r.effects[name]; dup {
+	if r.names[name] {
 		return fmt.Errorf("agentcore: plugin %q is registered twice", name)
 	}
+	r.names[name] = true
 	r.current = name
-	r.effects[name] = nil
-	r.order = append(r.order, name)
+	defer func() { r.current = "" }()
 	if err := p.Register(r); err != nil {
-		// Roll the failed plugin back so a caller inspecting the registry after a
-		// failed Build never sees half of it.
-		_ = r.Unload(name)
-		r.current = ""
 		return fmt.Errorf("agentcore: plugin %q: %w", name, err)
 	}
-	r.current = ""
 	return nil
 }
 
 // mergedHooks flattens every contribution into one ordered Hooks value.
 func (r *Registry) mergedHooks() Hooks {
 	ordered := append([]prioritizedHooks{}, r.hooks...)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		if ordered[i].priority != ordered[j].priority {
-			return ordered[i].priority < ordered[j].priority
-		}
-		return ordered[i].seq < ordered[j].seq
-	})
+	// Stable: ties keep registration order.
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].priority < ordered[j].priority })
 	var out Hooks
 	for _, ph := range ordered {
 		h := ph.hooks
@@ -579,31 +391,6 @@ func (r *Registry) mergedHooks() Hooks {
 		}
 	}
 	return out
-}
-
-// Describe renders the composition for diagnostics: which plugin owns which
-// seam, and how many listeners sit on the extension points. This is the Go
-// equivalent of `dsh --dump-config` — the answer to "what is actually running?"
-func (r *Registry) Describe() string {
-	var b strings.Builder
-	b.WriteString("plugins: " + strings.Join(r.order, ", ") + "\n")
-	seams := make([]string, 0, len(r.seams))
-	for s := range r.seams {
-		seams = append(seams, s)
-	}
-	sort.Strings(seams)
-	for _, s := range seams {
-		fmt.Fprintf(&b, "seam %-14s -> %s\n", s, r.seams[s])
-	}
-	// Extensions are listed in composition order, which is also the order they
-	// intercept in — for an unkeyed, additive registration that ordering IS the
-	// diagnostic, the way seam ownership is for a keyed one.
-	fmt.Fprintf(&b, "extensions: %s\n", strings.Join(extensionNames(values(r.extensions)), ", "))
-	h := r.mergedHooks()
-	fmt.Fprintf(&b, "tools: %s\n", strings.Join(r.tools.Names(), ", "))
-	fmt.Fprintf(&b, "hooks: before=%d after=%d context=%d turn_start=%d turn_end=%d agent_end=%d\n",
-		len(h.Before), len(h.After), len(h.Context), len(h.TurnStart), len(h.TurnEnd), len(h.AgentEnd))
-	return b.String()
 }
 
 // SetNativeProvider installs the native provider composition.

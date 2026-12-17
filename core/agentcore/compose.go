@@ -3,6 +3,7 @@ package agentcore
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Composition: turning a set of plugins into a runnable Agent.
@@ -20,11 +21,8 @@ import (
 //
 // Go's import graph is what forces the shape: feature/plugins/* import
 // agentcore, so agentcore cannot import them back. New(Config) therefore keeps
-// its own applier (ApplyConfig below) rather than reaching for the plugin
-// packages. Both write through the same exported Registry setters — the setter
-// is the single implementation of every rule — and
-// compose/preset carries a parity test proving
-// Build(preset.Plugins(cfg)...) and New(cfg) produce the same agent.
+// its own applier (ApplyConfig below), and compose/preset builds on that same
+// applier rather than routing the fields a second time.
 
 // Build composes an Agent from plugins.
 //
@@ -32,17 +30,15 @@ import (
 // prioritized, so a caller may reorder the list freely. A plugin that fails
 // aborts the whole composition — a half-built agent is never returned.
 func Build(plugins ...Plugin) (*Agent, error) {
-	r, err := BuildRegistry(plugins...)
+	r, err := compose(plugins...)
 	if err != nil {
 		return nil, err
 	}
 	return r.build()
 }
 
-// BuildRegistry composes the registry WITHOUT building an Agent, so a caller can
-// inspect the composition (Describe, Provider, Plugins) or Unload a plugin
-// first. Call Agent() on the result to finish.
-func BuildRegistry(plugins ...Plugin) (*Registry, error) {
+// compose registers every plugin into a fresh registry.
+func compose(plugins ...Plugin) (*Registry, error) {
 	r := newRegistry()
 	for _, p := range plugins {
 		if p == nil {
@@ -55,12 +51,11 @@ func BuildRegistry(plugins ...Plugin) (*Registry, error) {
 	return r, nil
 }
 
-// Agent assembles the composed Agent from a registry.
-func (r *Registry) Agent() (*Agent, error) { return r.build() }
+// ConfigPlugin applies a whole Config through the Registry API as one plugin,
+// so New(Config) is a plugin composition like any other and a Config can be
+// combined with more plugins in one Build.
+func ConfigPlugin(cfg Config) Plugin { return configPlugin{cfg: cfg} }
 
-// configPlugin applies a whole Config through the Registry API, so New(Config)
-// is a plugin composition like any other rather than a second construction
-// path with its own rules.
 type configPlugin struct{ cfg Config }
 
 func (configPlugin) Name() string { return "config" }
@@ -81,14 +76,10 @@ func (p configPlugin) Register(r *Registry) error { return r.ApplyConfig(p.cfg) 
 func (r *Registry) ApplyConfig(cfg Config) error {
 	for _, p := range []Plugin{
 		ModelPlugin{
-			Provider:          cfg.Provider,
 			NativeProvider:    cfg.NativeProvider,
 			Model:             cfg.Model,
-			Capabilities:      cfg.ModelCapabilities,
 			ContextWindow:     cfg.ContextWindow,
-			Escalation:        cfg.Escalation,
 			Retry:             cfg.Retry,
-			RefreshKey:        cfg.RefreshKey,
 			MaxTokens:         cfg.MaxTokens,
 			ReasoningEffort:   cfg.ReasoningEffort,
 			OutputSchema:      cfg.OutputSchema,
@@ -101,24 +92,12 @@ func (r *Registry) ApplyConfig(cfg Config) error {
 		ToolsFromSet(cfg.Tools),
 		PolicyPlugin{Policy: cfg.Policy},
 		HooksPlugin{Priority: PriorityDefault, Hooks: cfg.Hooks},
-		BudgetPlugin{Gate: cfg.BudgetGate, Step: cfg.StepGate},
-		SessionPlugin{
-			Store:             cfg.Session,
-			ID:                cfg.SessionID,
-			Resume:            cfg.ResumeSession,
-			SeedDisabledTools: cfg.SeedDisabledTools,
-			ProviderState:     cfg.ProviderSession,
-			ProviderSessionID: cfg.ProviderSessionID,
-		},
+		BudgetPlugin{Gate: cfg.BudgetGate},
 		CompactionPlugin{
 			Settings: cfg.Compaction,
 			Provider: cfg.CompactionProvider,
 		},
-		SteeringPlugin{
-			Steer:           cfg.GetSteeringMessages,
-			FollowUp:        cfg.GetFollowUpMessages,
-			PrepareNextTurn: cfg.PrepareNextTurn,
-		},
+		SteeringPlugin{Steer: cfg.GetSteeringMessages},
 	} {
 		if err := p.Register(r); err != nil {
 			return err
@@ -162,8 +141,8 @@ func toolsOf(ts *ToolSet) []Tool {
 
 // build turns the composed registry into a runnable Agent.
 func (r *Registry) build() (*Agent, error) {
-	if r.provider == nil && r.nativeProvider == nil {
-		return nil, errors.New("agentcore: provider is required")
+	if r.nativeProvider == nil {
+		return nil, errors.New("agentcore: native provider is required")
 	}
 	if r.model == "" {
 		return nil, errors.New("agentcore: model is required")
@@ -182,9 +161,8 @@ func (r *Registry) build() (*Agent, error) {
 	}
 
 	a := &Agent{
-		extensions:        values(r.extensions),
+		extensions:        slices.Clone(r.extensions),
 		nativeProvider:    r.nativeProvider,
-		provider:          r.provider,
 		model:             r.model,
 		tools:             r.tools,
 		policy:            r.policy,
@@ -195,25 +173,13 @@ func (r *Registry) build() (*Agent, error) {
 		env:               r.env,
 		compaction:        r.compaction,
 		compactionModel:   r.compactionModel,
-		refreshKey:        r.refreshKey,
-		escalation:        append([]ModelRung(nil), r.escalation...),
 		contextWindow:     r.contextWindow,
-		modelCapabilities: r.modelCapabilities,
 		getSteering:       r.getSteering,
-		getFollowUp:       r.getFollowUp,
 		goal:              r.goal,
-		prepareNextTurn:   r.prepareNextTurn,
 		budgetGate:        r.budgetGate,
-		session:           r.session,
-		sessionID:         r.sessionID,
-		providerSession:   r.providerSession,
-		providerSessionID: r.providerSessionID,
-		resumeSession:     r.promptResume,
-		stepGate:          r.stepGate,
 		retry:             r.retry,
 		cacheKey:          r.cacheKey,
 		cacheRetention:    r.cacheRetention,
-		seedDisabledTools: r.seedDisabled,
 		schemaTransform:   r.schemaTransform,
 		maxTokens:         r.maxTokens,
 		reasoningEffort:   r.reasoningEffort,

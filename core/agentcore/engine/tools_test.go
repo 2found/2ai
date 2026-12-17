@@ -138,21 +138,12 @@ func TestParallelSinkFailureRejectsWithoutResultMessages(t *testing.T) {
 	}
 }
 
-func TestDefaultStreamBinding(t *testing.T) {
-	engine.SetDefaultStreamFn(nil)
-	t.Cleanup(func() { engine.SetDefaultStreamFn(nil) })
-	if _, err := engine.GetDefaultStreamFn(); err == nil {
-		t.Fatal("missing default accepted")
+func TestMissingStreamIsRejected(t *testing.T) {
+	if _, err := engine.NewAgent(engine.AgentOptions{}); err == nil {
+		t.Fatal("agent without a stream accepted")
 	}
-	called := false
-	engine.SetDefaultStreamFn(func(context.Context, json.RawMessage, ai.TranscriptContext, map[string]any) (*ai.AssistantMessageEventStream, error) {
-		called = true
-		stream := ai.NewAssistantMessageEventStream()
-		stream.End(&ai.Message{Role: "assistant", StopReason: "stop", Content: ai.BlockContent()})
-		return stream, nil
-	})
 	_, err := engine.Run(context.Background(), nil, engine.Context{}, engine.Config{ConvertToLLM: func(messages *engine.MessageList) (*engine.MessageList, error) { return messages, nil }}, func(engine.Event) error { return nil }, nil)
-	if err != nil || !called {
-		t.Fatalf("default stream: called=%v err=%v", called, err)
+	if err == nil {
+		t.Fatal("run without a stream accepted")
 	}
 }

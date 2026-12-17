@@ -18,7 +18,7 @@ import (
 // meant editing the core.
 //
 // What is deliberately NOT an extension point: anything the loop always does.
-// The turn loop, the provider call, tool dispatch, history, the durable log,
+// The turn loop, the provider call, tool dispatch, history, the checkpoint,
 // usage accounting, and the permission gate are core. Making an always-on
 // mechanism "pluggable" buys nothing and costs a seam that can be misconfigured
 // into an ungoverned agent.
@@ -32,11 +32,9 @@ import (
 // RunInfo describes the run an extension is being created for. It is what a
 // plugin needs to build per-run state without reaching into the Agent.
 type RunInfo struct {
-	// SessionID is the durable session, or "" on an in-memory run.
-	SessionID string
-	// Owner is a stable token identifying THIS run, used to fence run-scoped
+	// Owner is a unique token identifying THIS run, used to fence run-scoped
 	// resources (a background job started here must not be visible to another
-	// run). It equals SessionID on a durable run and is otherwise unique.
+	// run).
 	Owner string
 	// ScopeID is the running agent's own memory/persona scope — the same value
 	// recall reads under (def.ScopeID). Extensions that write agent-private
@@ -47,18 +45,8 @@ type RunInfo struct {
 	// Depth is the delegation depth: 0 for a top-level run, higher inside a
 	// spawned sub-agent.
 	Depth int
-	// Durable reports whether a session store is recording this run.
-	Durable bool
-	// Session is the store recording this run, or nil. It is handed over so a
-	// retrieval extension can read the run's OWN log without the consumer
-	// wiring the same store twice and risking the two disagreeing about which
-	// session is being searched. Read-only by convention: the loop owns every
-	// write, which is what keeps "model-visible means logged" enforceable.
-	Session SessionStore
-	// Goal is the run's completion condition when one is set — the configured
-	// goal, or the one recovered from the durable log on a resume. Empty means
-	// the run is ungated. It is carried here so a gate extension never has to
-	// read the log itself; only the loop writes and recovers the record.
+	// Goal is the run's completion condition when one is set. Empty means the
+	// run is ungated.
 	Goal string
 	// Bookkeeping reports whether a tool's calls are administrative rather than
 	// progress toward the task (see BookkeepingTool). Never nil.
@@ -83,7 +71,7 @@ type RunInfo struct {
 // particular run (delegation already at max depth, no session to query, a
 // disabled feature). It is not an error.
 type ExtensionFactory interface {
-	// Name identifies the extension in diagnostics and in Agent.Describe.
+	// Name identifies the extension in diagnostics.
 	Name() string
 	// BeginRun builds the per-run instance. An error aborts the run before any
 	// provider call, so a misconfigured extension fails loudly rather than
@@ -100,15 +88,6 @@ type ExtensionFactory interface {
 type Extension interface {
 	// Name identifies this extension instance.
 	Name() string
-}
-
-// NativeContextContributor transforms the outgoing native request view using
-// this run's extension state. It must not reconstruct provider messages from
-// display projections. Like a ContextHook, a failure retains the prior
-// valid view; returned additions are not written into authoritative history.
-type NativeContextContributor interface {
-	Extension
-	TransformNativeContext(context.Context, []json.RawMessage) ([]json.RawMessage, error)
 }
 
 // NativeStateContributor persists a plugin's bounded state in the opaque native
@@ -162,8 +141,8 @@ type ToolDeferrer interface {
 //
 // Installing a plugin is already a trusted act — it is Go code compiled into
 // the binary — so a plugin declaring its own exemption is no weaker than the
-// hardcoded list it replaces. It is strictly more auditable: Agent.Describe
-// prints every gate-exempt tool.
+// hardcoded list it replaces. It is strictly more auditable: the exemption
+// sits on the tool's own type, where a reviewer reads it.
 type SelfGated interface {
 	// SelfGated reports that this tool bypasses the permission gate.
 	SelfGated() bool
@@ -244,7 +223,7 @@ type ToolResultDecision struct {
 	// AdditionalContexts are messages to add to the conversation because of
 	// this call. The LOOP appends them after ALL tool results in the batch —
 	// never interleaved, which would break tool-call/result adjacency — and
-	// persists them to the durable log.
+	// keeps them in the native checkpoint.
 	//
 	// Persistence is the loop's job precisely so it cannot be forgotten: an
 	// extension that injects a message the model sees but the log misses would
@@ -427,7 +406,6 @@ const (
 // interfaces, pre-sorted so the hot path does no type assertions per turn.
 type extensionSet struct {
 	all       []Extension
-	contexts  []NativeContextContributor
 	tools     []ToolContributor
 	deferrers []ToolDeferrer
 	prompts   []PromptContributor
@@ -501,9 +479,6 @@ func extensionName(v any) (name string) {
 
 // add classifies one extension by the optional interfaces it implements.
 func (s *extensionSet) add(ext Extension) {
-	if contributor, ok := ext.(NativeContextContributor); ok {
-		s.contexts = append(s.contexts, contributor)
-	}
 	s.all = append(s.all, ext)
 	if v, ok := ext.(ToolContributor); ok {
 		s.tools = append(s.tools, v)
@@ -632,8 +607,7 @@ func (s *extensionSet) interceptBatch(ctx context.Context, calls []ToolCall) []M
 
 // goalRevisions drains every extension that changed the run's objective since
 // the last turn. Returned in registration order; the LAST one wins, the same way
-// the durable log's last EntryGoal wins on resume, so the two agree by
-// construction rather than by the caller remembering to make them.
+// the checkpoint's last goal wins on resume.
 func (s *extensionSet) goalRevisions() []string {
 	var out []string
 	for _, r := range s.revisers {

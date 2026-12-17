@@ -13,7 +13,7 @@ Everything below the loop reaches it through the generic interfaces in
 [`core/agentcore/extension.go`](../../core/agentcore/extension.go). The loop dispatches to
 `ToolInterceptor`, `BatchInterceptor`, `StepInterceptor`, `StopInterceptor`,
 `RunObserver`, `ToolContributor`, `ToolDeferrer`, `PromptContributor`,
-`ContextContributor`, `NativeContextContributor`, `NativeStateContributor`, `RunController`, `RunCommandHandler`, `RunFinalizer`, `RunCloser`, `SelfGated`, `BookkeepingTool` — never to
+`ContextContributor`, `NativeStateContributor`, `RunController`, `RunCommandHandler`, `RunFinalizer`, `RunCloser`, `SelfGated`, `BookkeepingTool` — never to
 `spill`, `jobs`, `todo`, or `subagent`.
 
 Plugins do not name each other either. Where one capability needs to know
@@ -58,9 +58,9 @@ The capabilities below are real, ejectable plugins:
 
 The goal hybrid installs a recorded decision and its enforcement together:
 
-- [`goal`](goal/) claims the goal seam (the loop persists the condition to the durable
-  log and recovers it on resume) **and** adds the gate as an extension. The state
-  is core's because only the loop may write the log; the policy — contract,
+- [`goal`](goal/) claims the goal seam (the loop carries the condition in the
+  native checkpoint and recovers it on resume) **and** adds the gate as an
+  extension. The state is core's because only the loop writes the checkpoint; the policy — contract,
   sentinel, nudge, stall breaker — is entirely in the plugin.
 
 Sandbox and credentials are tool execution infrastructure, not agent plugins.
@@ -73,8 +73,8 @@ There are no separate sandbox/credentials registry seams.
 
 Tracing uses the shared `telemetry` context supplied to `RunNative` (or carried
 with `telemetry.WithContext`). It is not an ejectable agent capability.
-`core/telemetry/export` delivers completed span batches; `feature/telemetry/llm` adapts native
-request traces to storage/file records. Pricing belongs to `ai`.
+`core/telemetry/export` delivers completed span batches; the host turns their
+model-attempt events into its own records. Pricing belongs to `ai`.
 
 ### Contributions — add to the composition
 
@@ -111,7 +111,7 @@ a new kind does not touch core.
 | [`finishguard`](finishguard/) | verify-on-stop | the first answer is the answer |
 | [`jobs`](jobs/) | async tools + `job_*` | every tool blocks the run |
 | [`repeatguard`](repeatguard/) | loop-detection reminder | a repeat loop burns the turn budget |
-| [`sessionquery`](sessionquery/) | `session_query` over the log | compaction is lossy in practice |
+| [`sessionquery`](sessionquery/) | `session_query` over the run's transcript | compaction is lossy in practice |
 | [`spill`](spill/) | lossless bounding + `read_spill` | oversized results are truncated for good |
 | [`subagent`](subagent/) | `spawn_subagent` | the agent is solo |
 | [`toolsearch`](toolsearch/) | `tool_search` + one prompt line per deferred group | every connected server's tools sit in each request |
@@ -119,20 +119,16 @@ a new kind does not touch core.
 
 [`preset`](../../compose/preset/) is none of the above: it composes the rest back into
 agentcore's default agent. `preset.Plugins(cfg)` is pinned to
-`agentcore.New(cfg)` parity;
+`agentcore.New(cfg)` parity (it reuses `ApplyConfig`);
 `preset.Full(cfg, opts)` is that list plus the capabilities `Config` has no field
 for — `spill`, `jobs`, `repeatguard`, `sessionquery`, and opt-in todo, subagent, advisor, ask and finish guards — and is what a deployment actually composes.
 
-## Five things the mechanism guarantees
+## Four things the mechanism guarantees
 
 **Replaceability.** A seam has one provider and the plugin that registers it says
-so. `Registry.Describe()` prints which plugin owns which seam; `Agent.Describe()`
-prints what an agent actually ended up configured with — for "what is *actually*
-running?".
-
-**Reversibility.** Registrations are effects owned by the plugin that made them,
-so `Registry.Unload(name)` unwinds one completely: seam released, hooks
-withdrawn, extension removed, previous provider restored.
+so: a second claim, or a second plugin with the same name, fails `Build` and
+names both. To swap or eject one, change the plugin list before `Build`
+(`preset.Replace`, `preset.Without`).
 
 **Ordering is explicit, not positional.** The permission policy is not a hook:
 the governed executor consults it before every `BeforeToolCall` hook, so no
@@ -143,11 +139,12 @@ authorize (an injection guard) and must refuse before an ordinary hook sees the
 call. The governance guarantee is a property of the composition, not a side
 effect of construction order.
 
-**The core owns persistence.** An extension returns `AdditionalContexts`; the
+**The core owns the transcript.** An extension returns `AdditionalContexts`; the
 **loop** appends them (after every tool result in the batch, never interleaved —
-that would break tool-call/result adjacency) and writes them to the durable log.
-No plugin touches `appendEntry`. That is what makes "model-visible means logged"
-structurally true rather than a convention every new injector has to remember.
+that would break tool-call/result adjacency) and they land in the native
+checkpoint. No plugin edits history. That is what makes "model-visible means
+checkpointed" structurally true rather than a convention every new injector has
+to remember.
 
 **One interface, uniformly.** Every plugin in every table above is a value with
 the same two methods (`Name`, `Register`); every extension adds the same
@@ -160,7 +157,7 @@ pretend to be ejectable.
 ## Declining a run is not an error
 
 `BeginRun` returning a nil `Extension` means "not this run" — delegation already
-at max depth, no store to spill into, no durable log to query. The tool is then
+at max depth, no store to spill into, a host that did not opt into session search. The tool is then
 never advertised, which is deliberate: a tool that is offered and can only ever
 refuse is something the model must read, reason about, and work around.
 
@@ -192,7 +189,6 @@ Use the existing engine bridge; Pi's executable extension loader is in its
 | Model-callable operations | `ToolContributor`; the host separately grants calls |
 | Operations the model loads on demand | `ToolDeferrer` beside `ToolContributor`; a deferred tool is registered and gated but undeclared until activated |
 | Stable system instructions | `PromptContributor` |
-| Live reminders after compaction | `NativeContextContributor`; transform detached native JSON, never replay display messages |
 | Resume state | `NativeStateContributor`; core checkpoints it, the host commits it |
 | Tool/turn/finish policy | `ToolInterceptor`, `BatchInterceptor`, `StepInterceptor`, `StopInterceptor` |
 | Run-owned resources | `ContextContributor` and `RunCloser` |

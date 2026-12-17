@@ -2,10 +2,7 @@ package agentcore
 
 import (
 	"context"
-	"math"
 	"time"
-
-	"github.com/2found/2ai/core/ai/protocol"
 )
 
 // MemoryKind classifies a long-term memory entry.
@@ -107,7 +104,7 @@ type Session struct {
 }
 
 // MemoryStore is the long-term recall seam backed by the consumer. Native
-// checkpoints and SessionStore own working history. A nil MemoryStore disables
+// checkpoints own working history. A nil MemoryStore disables
 // recall and learning.
 type MemoryStore interface {
 	// Recall returns long-term entries relevant to the query for a scope.
@@ -136,31 +133,4 @@ type MemoryCurator interface {
 	// entry is written and the old one retracted to it, atomically, so a
 	// failure never leaves a retracted memory with no successor.
 	Update(ctx context.Context, scopeID, id string, entry MemoryEntry) error
-}
-
-// Embedder turns text into dense vectors for semantic memory recall (§14.7).
-// It is the embedding analogue of LLMProvider: a narrow, product-agnostic seam
-// the consumer backs with a real vendor (OpenAIEmbedder) or a test fake. A nil
-// Embedder means the consumer falls back to keyword recall — embeddings are an
-// additive relevance upgrade, never a hard dependency.
-type Embedder = protocol.Embedder
-
-// Cosine is the cosine similarity of two equal-length vectors, in [-1, 1].
-// Mismatched lengths or a zero-magnitude vector yield 0 (no signal) rather than
-// NaN, so ranking degrades gracefully instead of panicking.
-func Cosine(a, b []float32) float64 {
-	if len(a) == 0 || len(a) != len(b) {
-		return 0
-	}
-	var dot, na, nb float64
-	for i := range a {
-		x, y := float64(a[i]), float64(b[i])
-		dot += x * y
-		na += x * x
-		nb += y * y
-	}
-	if na == 0 || nb == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }

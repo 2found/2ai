@@ -25,19 +25,13 @@ func TestNetworkToolsDeclareHostsAndExternalContent(t *testing.T) {
 		t.Fatal("an offline shell claimed hosts or external output")
 	}
 	for name, tool := range map[string]agentcore.NetworkTool{
-		"open shell":   NewShellTool(sb, agentcore.SandboxLimits{Network: true, NetworkAllow: []string{AnyHost}}, nil),
-		"host shell":   NewShellTool(nil, agentcore.SandboxLimits{}, nil),
-		"host browser": NewBrowserTool(nil, nil, BrowserUseLimits("example.com"), ""),
-		"open browser": NewBrowserTool(sb, nil, BrowserUseLimits(AnyHost), ""),
-		"web_search":   NewWebSearchTool(searchStub{}, 0),
+		"open shell": NewShellTool(sb, agentcore.SandboxLimits{Network: true, NetworkAllow: []string{AnyHost}}, nil),
+		"host shell": NewShellTool(nil, agentcore.SandboxLimits{}, nil),
+		"web_search": NewWebSearchTool(searchStub{}, 0),
 	} {
 		if hosts, err := tool.NetworkHosts(`{"query":"q"}`); err == nil {
 			t.Fatalf("%s can reach any host but declared %v", name, hosts)
 		}
-	}
-	browser := NewBrowserTool(sb, nil, BrowserUseLimits("example.com"), "")
-	if hosts, err := browser.NetworkHosts(`{}`); err != nil || !slices.Equal(hosts, []string{"example.com"}) || !browser.ExternalContent() {
-		t.Fatalf("pinned browser hosts=%v err=%v", hosts, err)
 	}
 	search := NewWebSearchTool(NewDuckDuckGoSearch(nil), 0)
 	if hosts, err := search.NetworkHosts(`{"query":"q"}`); err != nil || !slices.Equal(hosts, []string{"html.duckduckgo.com"}) || !search.ExternalContent() {

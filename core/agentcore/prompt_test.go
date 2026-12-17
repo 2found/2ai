@@ -131,10 +131,8 @@ func TestRecalledBlockClampsAfterDedup(t *testing.T) {
 }
 
 // TestSystemPromptAdvertisesHeadersNotBodies verifies progressive disclosure:
-// all enabled skill headers are listed, but no body is inlined and the loader is
-// not called up front.
+// all enabled skill headers are listed, but no body is inlined.
 func TestSystemPromptAdvertisesHeadersNotBodies(t *testing.T) {
-	var loaderCalls int
 	recorder := &nativeRecorder{}
 	faux := recordedNativeProvider(recorder, AssistantText("done"))
 	agent, err := New(Config{
@@ -144,13 +142,9 @@ func TestSystemPromptAdvertisesHeadersNotBodies(t *testing.T) {
 			Soul:   "identity",
 			Agents: "mission",
 			Skills: []Skill{
-				{ID: "query", Name: "query-runner", Description: "use for query reporting", Enabled: true},
+				{ID: "query", Name: "query-runner", Description: "use for query reporting", Body: "steps for running safe queries", Enabled: true},
 				{ID: "email", Name: "emailer", Description: "use for outbound email", Enabled: true},
 				{ID: "off", Name: "disabled-skill", Description: "never advertised", Enabled: false},
-			},
-			SkillLoader: func(_ context.Context, ids []string) (map[string]string, error) {
-				loaderCalls++
-				return map[string]string{"query": "steps for running safe queries"}, nil
 			},
 		},
 	})
@@ -160,9 +154,6 @@ func TestSystemPromptAdvertisesHeadersNotBodies(t *testing.T) {
 
 	if _, err := agent.Prompt(context.Background(), "please help with query reporting"); err != nil {
 		t.Fatalf("Prompt: %v", err)
-	}
-	if loaderCalls != 0 {
-		t.Fatalf("loader must not run during perceive, got %d calls", loaderCalls)
 	}
 	var system string
 	for _, m := range recorder.all()[0].Messages {
@@ -186,10 +177,9 @@ func TestSystemPromptAdvertisesHeadersNotBodies(t *testing.T) {
 }
 
 // TestReadSkillRoundTrip verifies the model can pull exactly one body on demand
-// via read_skill, even under the default-deny policy, and the loader is asked for
-// only that skill.
+// via read_skill, even under the default-deny policy, and only that body enters
+// the context.
 func TestReadSkillRoundTrip(t *testing.T) {
-	var loadedIDs []string
 	faux := scriptedNativeProvider(
 		AssistantToolCall("c1", readSkillToolName, `{"id":"query"}`),
 		AssistantText("loaded and done"),
@@ -199,15 +189,8 @@ func TestReadSkillRoundTrip(t *testing.T) {
 		Model:          "test",
 		Definition: AgentDefinition{
 			Skills: []Skill{
-				{ID: "query", Name: "query-runner", Description: "use for query reporting", Enabled: true},
-				{ID: "email", Name: "emailer", Description: "use for outbound email", Enabled: true},
-			},
-			SkillLoader: func(_ context.Context, ids []string) (map[string]string, error) {
-				loadedIDs = append(loadedIDs, ids...)
-				return map[string]string{
-					"query": "steps for running safe queries",
-					"email": "steps for sending email",
-				}, nil
+				{ID: "query", Name: "query-runner", Description: "use for query reporting", Body: "steps for running safe queries", Enabled: true},
+				{ID: "email", Name: "emailer", Description: "use for outbound email", Body: "steps for sending email", Enabled: true},
 			},
 		},
 	})
@@ -218,10 +201,6 @@ func TestReadSkillRoundTrip(t *testing.T) {
 	res, err := agent.Prompt(context.Background(), "anything")
 	if err != nil {
 		t.Fatalf("Prompt: %v", err)
-	}
-	// Loader asked for exactly the one requested skill.
-	if len(loadedIDs) != 1 || loadedIDs[0] != "query" {
-		t.Fatalf("loaded IDs = %v, want [query]", loadedIDs)
 	}
 	// The tool result fed back to the model carries that one body.
 	var sawBody bool
@@ -244,8 +223,8 @@ func TestReadSkillRoundTrip(t *testing.T) {
 	}
 }
 
-// TestReadSkillServesPreloadedBody verifies a preloaded body is returned without
-// a loader configured.
+// TestReadSkillServesPreloadedBody verifies a skill addressed by Name serves its
+// preloaded body.
 func TestReadSkillServesPreloadedBody(t *testing.T) {
 	faux := scriptedNativeProvider(
 		AssistantToolCall("c1", readSkillToolName, `{"id":"sql-runner"}`),

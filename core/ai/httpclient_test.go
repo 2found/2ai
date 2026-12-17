@@ -1,13 +1,9 @@
 package ai
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strings"
 	"testing"
 	"time"
 )
@@ -60,35 +56,6 @@ func TestNewStreamHTTPClient_KeepsTheHeaderDeadline(t *testing.T) {
 	// tighten the other.
 	if tr == NewChatHTTPClient(0).Transport {
 		t.Fatal("stream and chat clients share a transport")
-	}
-}
-
-// The providers must actually route by path: Chat on the client with no header
-// deadline, Stream on the one that has it. Wiring the field and never reading it
-// is the failure mode this catches.
-func TestProviders_RouteStreamAndChatToTheirOwnClients(t *testing.T) {
-	oa := NewOpenAIProvider("k", "", Compat{})
-	if oa.HTTP == oa.StreamHTTP {
-		t.Fatal("openai: Chat and Stream share one client")
-	}
-	if got := oa.streamHTTP(); got != oa.StreamHTTP {
-		t.Fatal("openai: streamHTTP() does not return StreamHTTP")
-	}
-	oa.StreamHTTP = nil
-	if got := oa.streamHTTP(); got != oa.HTTP {
-		t.Fatal("openai: streamHTTP() must fall back to a caller-supplied HTTP")
-	}
-
-	an := NewAnthropicProvider("k", "")
-	if an.HTTP == an.StreamHTTP {
-		t.Fatal("anthropic: Chat and Stream share one client")
-	}
-	if got := an.streamHTTP(); got != an.StreamHTTP {
-		t.Fatal("anthropic: streamHTTP() does not return StreamHTTP")
-	}
-	an.StreamHTTP = nil
-	if got := an.streamHTTP(); got != an.HTTP {
-		t.Fatal("anthropic: streamHTTP() must fall back to a caller-supplied HTTP")
 	}
 }
 
@@ -147,32 +114,5 @@ func TestNewChatHTTPClient_DeadGatewayFailsOnHeaderDeadline(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("took %s to notice a dead gateway; header deadline is not doing its job", elapsed)
-	}
-}
-
-// Go reports a caller cancellation and our own client cap with the identical
-// string, and the two have opposite fixes. describeReadErr must tell them apart.
-func TestDescribeReadErr_NamesTheDeadlineThatFired(t *testing.T) {
-	client := &http.Client{Timeout: 120 * time.Second}
-
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	got := describeReadErr(cancelled, client, os.ErrDeadlineExceeded)
-	if !strings.Contains(got, "caller context") {
-		t.Fatalf("cancelled caller described as %q, want it named as the caller's", got)
-	}
-
-	// Live caller, timed-out read: this is our cap, and the message should say so
-	// and quote the value so the operator knows what to raise.
-	got = describeReadErr(context.Background(), client, os.ErrDeadlineExceeded)
-	if !strings.Contains(got, "client timeout") || !strings.Contains(got, "2m0s") {
-		t.Fatalf("client-cap expiry described as %q, want it named with its value", got)
-	}
-
-	// A severed connection is neither; it must pass through untouched rather than
-	// be mislabelled as a timeout.
-	got = describeReadErr(context.Background(), client, errors.New("connection reset by peer"))
-	if got != "connection reset by peer" {
-		t.Fatalf("non-timeout read error described as %q, want it verbatim", got)
 	}
 }

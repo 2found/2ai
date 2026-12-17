@@ -18,15 +18,6 @@ import (
 // A consumer's Policy must permit this name before the model is shown the tool.
 const ToolRunShell = "bash"
 
-// ToolComputerUse is the higher-privilege, Claude-Code-level shell. Unlike
-// bash (locked: ephemeral, read-only, no network), it runs in a persistent
-// session container with network egress and a writable filesystem, so the agent
-// can install tooling (pip/apt/npm) and have it — plus any files it writes —
-// survive across calls: write code, run it, install a PDF/DOCX/XLSX parser, then
-// produce a PDF/PPTX/HTML artifact. It is a deliberate, policy-granted capability
-// distinct from bash so a project opts into it explicitly.
-const ToolComputerUse = "computer_use"
-
 // ShellTool lets the agent run a shell command on whichever substrate it was
 // built with. With an injected Sandbox the command runs inside it and sees
 // nothing of the host: no filesystem, no environment, no network unless
@@ -44,34 +35,8 @@ type ShellTool struct {
 	// description does not promise isolation the substrate is not providing.
 	hosted bool
 
-	// name/description let one implementation back both the locked bash and
-	// the persistent computer_use surface (the only behavioural fork is limits +
-	// session awareness).
 	name        string
 	description string
-	// persistent makes the tool reuse one session container across calls (keyed
-	// by the conversation session on the context), so installs and files survive.
-	persistent bool
-}
-
-// ComputerUseLimits is the envelope for the persistent computer_use shell:
-// writable filesystem (so package managers can write), and generous
-// time/memory so a build, a LibreOffice conversion, or a document render can
-// finish. Network egress is granted only to networkAllow (hosts and their
-// subdomains, via the sandbox's filtering proxy); pass AnyHost for open
-// egress. Empty means offline — never silently open. It stays hard-isolated by
-// the backend (no host env, all caps dropped, no-new-privileges, resource
-// caps).
-func ComputerUseLimits(networkAllow ...string) agentcore.SandboxLimits {
-	return agentcore.SandboxLimits{
-		Network:        len(networkAllow) > 0,
-		NetworkAllow:   networkAllow,
-		WritableFS:     true,
-		MemoryMB:       2048,
-		CPUs:           2,
-		PidsLimit:      512,
-		TimeoutSeconds: 300,
-	}
 }
 
 // shellWorkdir is where the workspace is mounted inside the shell sandbox when a
@@ -150,54 +115,6 @@ func NewShellTool(sb agentcore.Sandbox, limits agentcore.SandboxLimits, ws *Work
 const shellUsage = " Output is bounded: each stream keeps its head and tail, and when a workspace is " +
 	"configured the full output is saved to a log file you can read. Use timeout_seconds for long " +
 	"commands, and run_in_background for servers or watchers (when background jobs are enabled)."
-
-// NewComputerUseTool builds the persistent computer_use shell over sb, with the
-// agent workspace mounted (required, so artifacts persist on the host) and the
-// ComputerUseLimits envelope. sb is optional: nil runs the commands directly on
-// the host machine, where "persistent" needs no session container because the
-// host filesystem already outlives every call. With a sandbox it reuses one
-// session container per conversation, so installs and written files survive
-// across calls — the Claude-Code-level "write code, install a tool, run it,
-// produce a document" loop.
-//
-// networkAllow confines the session's egress to the listed hosts (and their
-// subdomains) via the sandbox's filtering proxy; AnyHost grants open egress;
-// empty runs offline. It has no effect on the host substrate, which cannot
-// filter egress.
-func NewComputerUseTool(sb agentcore.Sandbox, ws *Workspace, networkAllow ...string) *ShellTool {
-	limits := ComputerUseLimits(networkAllow...)
-	hosted := sb == nil
-	network := "network egress limited to an allowlist"
-	switch {
-	case !limits.Network:
-		network = "no network"
-	case newEgressAllow(networkAllow).unrestricted:
-		network = "network egress"
-	}
-	desc := "Run a shell command in a persistent Linux sandbox (" + network + ") with a " +
-		"writable filesystem. State persists across calls in " +
-		"the same conversation: install tools (pip/apt/npm), write and run " +
-		"code, and produce files in the workspace (parse or generate PDF, " +
-		"DOCX, XLSX, PPTX, HTML, etc.). The workspace is the working directory; " +
-		"files written there are saved. Returns exit code, stdout, and stderr."
-	if hosted {
-		desc = "Run a shell command on this machine, in the agent workspace " +
-			"directory. State persists across calls: install tools, write and run " +
-			"code, and produce files in the workspace (parse or generate PDF, " +
-			"DOCX, XLSX, PPTX, HTML, etc.). The command does not inherit this " +
-			"process's environment variables. Returns exit code, stdout, and stderr."
-		sb = NewHostSandbox()
-	}
-	return &ShellTool{
-		sb:          sb,
-		limits:      limits,
-		workspace:   ws,
-		hosted:      hosted,
-		persistent:  true,
-		name:        ToolComputerUse,
-		description: desc + shellUsage,
-	}
-}
 
 func (t *ShellTool) Name() string { return t.name }
 
@@ -309,12 +226,6 @@ func (t *ShellTool) request(ctx context.Context, command string, timeout float64
 	req := agentcore.SandboxExec{
 		Argv:        []string{"/bin/sh", "-c", command},
 		Constraints: limits,
-	}
-	// A persistent tool reuses one container per conversation so installs and
-	// files survive between calls. The session id rides the context (set by the
-	// runtime); absent it, the call degrades to an ephemeral run.
-	if t.persistent {
-		req.Session = agentcore.SandboxSessionFrom(ctx)
 	}
 	// Share the agent workspace with the file tools: bind-mount it read-write and
 	// run from it, so write → bash (and back) is coherent. The bind

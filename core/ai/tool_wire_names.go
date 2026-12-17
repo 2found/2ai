@@ -3,8 +3,6 @@ package ai
 import (
 	"bytes"
 	"encoding/json"
-
-	"github.com/2found/2ai/core/ai/protocol"
 )
 
 // maxWireToolName is the shortest function-name limit among the
@@ -24,25 +22,6 @@ const maxWireToolName = 64
 type toolWireNames struct {
 	wire      map[string]string
 	canonical map[string]string
-}
-
-func newToolWireNames(req protocol.ChatRequest) toolWireNames {
-	var names []string
-	for _, tool := range req.Tools {
-		names = append(names, tool.Name)
-	}
-	for _, message := range req.Messages {
-		for _, call := range message.ToolCalls {
-			names = append(names, call.Name)
-		}
-		if message.Role == protocol.RoleTool {
-			names = append(names, message.Name)
-		}
-	}
-	if req.ToolChoice.Mode == protocol.ToolChoiceNamed {
-		names = append(names, req.ToolChoice.Name)
-	}
-	return toolWireNamesFor(names)
 }
 
 // toolWireNamesFor gives every name that needs one a distinct portable name.

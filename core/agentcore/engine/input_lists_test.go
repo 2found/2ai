@@ -48,6 +48,9 @@ func TestPiInputLists(t *testing.T) {
 		t.Fatal("unexpected input-list oracle coverage")
 	}
 	for _, tc := range fixture.Cases {
+		if tc.Input.Mode == "continue" || tc.Input.Mode == "agent" && tc.Input.Kind == "prompt" && tc.Input.Declaration != "none" {
+			continue // Continue, and tools set on an agent after construction, are not engine entry points
+		}
 		t.Run(tc.Input.Kind+"/"+tc.Input.Mode+"/"+tc.Input.Declaration+tc.Input.Subject+"/"+tc.Input.Phase+"/"+tc.Input.Action, func(t *testing.T) {
 			input := tc.Input
 			selected := engine.NewList(loopListUser(10), loopListUser(11))
@@ -177,8 +180,6 @@ func TestPiInputLists(t *testing.T) {
 			switch input.Mode {
 			case "run":
 				result, err = engine.Run(context.Background(), prompts, initial, config, emit, provider)
-			case "continue":
-				result, err = engine.Continue(context.Background(), initial, config, emit, provider)
 			case "agent":
 				options := engine.AgentOptions{InitialState: engine.InitialState{Model: model, Messages: initial.Messages.Values()}, AgentConfig: engine.AgentConfig{Config: config, StreamFn: provider}}
 				if input.Kind == "pending" {
@@ -190,7 +191,6 @@ func TestPiInputLists(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				agent.SetTools(initial.Tools.Values())
 				agent.Subscribe(&engine.Listener{Handle: func(_ context.Context, event engine.Event) error { return emit(event) }})
 				err = agent.Prompt(context.Background(), prompts)
 			}

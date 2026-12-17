@@ -116,17 +116,6 @@ func WithHTTPWorkspace(ws *Workspace) HTTPOption {
 	}
 }
 
-// WithHTTPSaveMaxBytes bounds a response body saved with save_as
-// (DefaultSaveMaxBytes when unset). Values <= 0 leave the default; a value
-// below the inline bound is raised to it, so saving never reads less.
-func WithHTTPSaveMaxBytes(n int64) HTTPOption {
-	return func(t *HTTPTool) {
-		if n > 0 {
-			t.saveMaxBytes = n
-		}
-	}
-}
-
 // WithHTTPTimeout overrides the per-request timeout. Zero disables it while
 // preserving caller cancellation; negative values leave the default intact.
 func WithHTTPTimeout(d time.Duration) HTTPOption {

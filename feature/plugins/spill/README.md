@@ -76,10 +76,10 @@ head+tail truncation. The plugin returns "no opinion" rather than an error.
 ## Impact on the agent
 
 - Adds one tool (`read_spill`) that bypasses the permission gate. It is
-  `SelfGated`: it can only return text **this session** produced and had
-  truncated away. The store is fenced by session id, and a store implementing
-  `SpillOwner` is asked directly before every read, so a locator minted by
-  another run reads back as not-found — deliberately indistinguishable from a
+  `SelfGated`: it can only return text this run's store holds. A locator is
+  fenced to the store that minted it, and a store implementing `SpillOwner` is
+  asked directly before every read, so a locator from another store (or one the
+  owner disowns) reads back as not-found — deliberately indistinguishable from a
   locator that never existed.
 - Takes over result bounding by declaring `Replace`, which is why interceptors
   receive the **raw** result: a lossless bound cannot be built on top of an
@@ -92,13 +92,13 @@ head+tail truncation. The plugin returns "no opinion" rather than an error.
 - **No eviction.** `MemorySpillStore` holds every artifact for the lifetime of
   the store. A long-lived process that spills heavily grows without bound;
   supply a store with a retention policy.
-- **No cross-run retrieval.** A locator is fenced to its session, so a resumed
-  run under the same session id can read its own spills, but a *different* run
-  investigating the same task cannot. There is no operation to grant access.
+- **No access grants.** A locator is readable only through the store that
+  minted it (and its `SpillOwner` check); there is no operation to grant
+  another store access.
 - **The preview split is fixed** at two-thirds head / one-third tail. A result
   whose signal sits in the middle is previewed badly, and there is no way for a
   tool to declare a better shape.
 - **The provider still sees a text notice.** The opaque locator also rides
-  `ToolTrace.SpillLocator` and durable `Message.ResultRef`, so context pruning
+  `ToolTrace.SpillLocator` and the checkpointed `Message.ResultRef`, so context pruning
   and fallback compaction can keep it reachable, but provider wire formats do
   not gain a vendor-specific artifact block; the active model reads the notice.

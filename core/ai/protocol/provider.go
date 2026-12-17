@@ -251,15 +251,6 @@ const (
 	ToolStrictDisabled ToolStrictness = "disabled"
 )
 
-func (s ToolStrictness) Validate() error {
-	switch s {
-	case ToolStrictDefault, ToolStrictEnabled, ToolStrictDisabled:
-		return nil
-	default:
-		return fmt.Errorf("unknown tool strictness %q", s)
-	}
-}
-
 // ToolChoiceMode is the provider-neutral policy for whether the model may or
 // must call a tool. The empty value preserves the provider default and is
 // deliberately different from Auto: strict compatible endpoints sometimes
@@ -359,14 +350,10 @@ type ChatRequest struct {
 	Temperature float64      `json:"temperature,omitempty"`
 	MaxTokens   int          `json:"max_tokens,omitempty"`
 	// SessionID is the stable logical-conversation identity providers may use
-	// for request affinity or server-side turn chaining. It is deliberately
+	// for request affinity (for example Devin's sessionId). It is deliberately
 	// distinct from the durable run-log id: one user conversation spans several
 	// short-lived Agent instances and run logs.
 	SessionID string `json:"session_id,omitempty"`
-	// ProviderSession carries provider-private mutable state across those Agent
-	// instances. It is never serialized onto a provider wire; adapters opt into
-	// concrete records through ProviderSession.State.
-	ProviderSession *ProviderSession `json:"-"`
 	// CacheKey, when set, opts this call into provider prompt caching: a provider
 	// that supports it reuses a cached prefix across calls sharing the key (OpenAI's
 	// prompt_cache_key; Anthropic marks the stable prefix with cache_control). It is
@@ -452,46 +439,13 @@ type ChatDelta struct {
 	Err            error           `json:"-"`
 }
 
-// LLMProvider is the narrow multi-provider seam. Starting with OpenAI; adding a
-// vendor is additive (a new implementation or a compat entry), never a change
-// to agent.go.
+// LLMProvider is the request/response chat seam: Chat answers a ChatRequest
+// whole, Stream answers it as deltas. No vendor transport implements it; runs
+// go through core/ai's native streams. Scripted test providers (agentcore's
+// FauxProvider) and host tests still speak it.
 type LLMProvider interface {
 	Name() string
 	Chat(ctx context.Context, req ChatRequest) (ChatResponse, error)
 	Stream(ctx context.Context, req ChatRequest) (<-chan ChatDelta, error)
 	SupportsTools() bool
-}
-
-// ModelCapabilityProvider is an optional LLMProvider capability. The model is
-// explicit because one provider endpoint may serve heterogeneous local or
-// routed models. Providers should return CapabilityUnknown for facts they do
-// not know rather than guessing unsupported.
-type ModelCapabilityProvider interface {
-	ModelCapabilities(model string) ModelCapabilities
-}
-
-// CapabilitiesOf resolves the optional model-level contract and fills only the
-// legacy provider-wide tools fact when the model answer is unknown. It is the
-// single compatibility bridge for providers that predate ModelCapabilityProvider.
-func CapabilitiesOf(provider LLMProvider, model string) ModelCapabilities {
-	var caps ModelCapabilities
-	if p, ok := provider.(ModelCapabilityProvider); ok {
-		caps = p.ModelCapabilities(model)
-	}
-	if caps.Tools == CapabilityUnknown {
-		if provider.SupportsTools() {
-			caps.Tools = CapabilitySupported
-		} else {
-			caps.Tools = CapabilityUnsupported
-		}
-	}
-	return caps
-}
-
-// KeyUpdater is an optional LLMProvider capability: a provider that holds a
-// mutable API key may have it re-resolved before each turn (pi's per-turn
-// getApiKey), so long autonomous runs survive expiring BYO OAuth/short-lived
-// tokens. Providers that don't implement it keep the key they were built with.
-type KeyUpdater interface {
-	UpdateAPIKey(key string)
 }

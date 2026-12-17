@@ -382,11 +382,8 @@ func skillBudgetAgent(t *testing.T, work *echoTool, maxCalls int, script ...Chat
 		Limits:         &limits,
 		Definition: AgentDefinition{
 			Skills: []Skill{
-				{ID: "query", Name: "query-runner", Description: "use for query reporting", Enabled: true},
-				{ID: "email", Name: "emailer", Description: "use for outbound email", Enabled: true},
-			},
-			SkillLoader: func(_ context.Context, ids []string) (map[string]string, error) {
-				return map[string]string{"query": "query steps", "email": "email steps"}, nil
+				{ID: "query", Name: "query-runner", Description: "use for query reporting", Body: "query steps", Enabled: true},
+				{ID: "email", Name: "emailer", Description: "use for outbound email", Body: "email steps", Enabled: true},
 			},
 		},
 	})

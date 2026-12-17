@@ -4,7 +4,7 @@
 //
 // The native providers include Codex Responses, Antigravity, Gemini-compatible
 // Completions and Claude Code/Anthropic Messages. Provider-neutral client
-// contracts, provider session state and retry/error classification live in
+// contracts and retry/error classification live in
 // core/ai/protocol, below both this package and agentcore. Neither ai nor protocol
 // imports the agent runtime.
 //
@@ -13,10 +13,9 @@
 // Durable hosts bind selection and usage callbacks through FallbackProvider.Run;
 // retry/fallback never replays a request after visible content has escaped.
 //
-// NewClient retains the Chat/Stream client API used by SDK integrations and
-// connectivity probes. New adds managed-provider identity and model discovery;
-// Collection routes those clients by model. These client contracts are distinct
-// from the native transcript and stream types used by engine.
+// NewNativeClient binds a host ClientSpec (vendor, credential, endpoint) to
+// these native transports. New lists a provider row's live models (ListModels)
+// with the same vendor endpoints and credentials; it runs nothing.
 //
 // Conversation-scoped provider state can cache endpoint capabilities or
 // account-specific transport state. It is an optimization, not durable agent

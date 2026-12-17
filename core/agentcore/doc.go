@@ -56,24 +56,22 @@
 // test/integration; the real production boundary is feature/plugins, so the
 // organizing question here is not "which folder?" but "why is this file in the
 // kernel and not a plugin?". Every file answers with one of four words — loop,
-// contract, log, or seam default — and README.md holds the map, which
+// contract, state, or seam default — and README.md holds the map, which
 // TestEveryKernelFileJustifiesItself gates.
 //
 // The layers that map runs through, outermost first:
 //
 //   - Composition — doc.go, plugin.go, compose.go, agent.go, seams.go.
-//   - Contracts — provider.go, provider_session.go, tool.go, permission.go,
+//   - Contracts — provider.go, tool.go, permission.go,
 //     definition.go, hooks.go, extension.go, memory.go, env.go. The types a
 //     plugin or provider outside this repo implements.
 //   - The loop — tooldispatch.go, result.go, prompt.go, skill_tool.go.
-//   - Durable state — session.go, session_tree.go, memsession.go,
-//     compaction.go, fork.go, lab.go. The loop is the only writer; everything
-//     else reduces the log.
+//   - Run state — goal_revision.go, compaction.go, fork.go. The loop is the
+//     only writer; the host stores it as an opaque native checkpoint.
 //
-// One file sits outside those layers on purpose: faux.go, the providers that
-// make the loop, the hooks and the gate exercisable with no network and no key
-// — [FauxProvider] scripted, [ReplayProvider] over a recorded transcript. They
-// ship in the kernel rather than a test package because the plugins are tested
+// One file sits outside those layers on purpose: faux.go, the scripted
+// [FauxProvider] that makes the loop, the hooks and the gate exercisable with
+// no network and no key. It ships in the kernel rather than a test package because the plugins are tested
 // against them too, and a plugin proving its behavior against the real loop is
 // the point of the whole split.
 package agentcore

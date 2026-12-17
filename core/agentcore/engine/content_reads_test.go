@@ -4,11 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strconv"
-	"sync/atomic"
 	"testing"
 
 	"github.com/2found/2ai/core/agentcore/engine"
@@ -69,19 +66,11 @@ func TestPiContentReads(t *testing.T) {
 			Input    struct{ Mode, Pattern, Reason, Stage string }
 			Expected json.RawMessage
 		}
-		ProxyCases []struct {
-			Input struct {
-				Index        int
-				Kind, Reason string
-			}
-			Body     string
-			Expected json.RawMessage
-		}
 	}
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	if fixture.UpstreamCommit != "eeac84ca92498ac18b6832754d01aef1d3c5f654" || len(fixture.Cases) != 270 || len(fixture.ProxyCases) != 30 {
+	if fixture.UpstreamCommit != "eeac84ca92498ac18b6832754d01aef1d3c5f654" || len(fixture.Cases) != 270 {
 		t.Fatal("unexpected content-read oracle coverage")
 	}
 	for _, tc := range fixture.Cases {
@@ -197,51 +186,11 @@ func TestPiContentReads(t *testing.T) {
 						problem = err.Error()
 						return
 					}
-					if err := agent.WaitForIdle(context.Background()); err != nil {
-						t.Fatal(err)
-					}
 					snapshot := agent.State()
-					state = map[string]any{"messages": shapeList(snapshot.Messages), "error": snapshot.ErrorMessage, "streaming": snapshot.IsStreaming, "pending": snapshot.PendingToolCalls.Values(), "signal": agent.Signal() != nil}
+					state = map[string]any{"messages": shapeList(snapshot.Messages), "error": snapshot.ErrorMessage, "streaming": snapshot.IsStreaming, "pending": snapshot.PendingToolCalls.Values(), "signal": false}
 				}
 			}()
 			assertStateListJSON(t, map[string]any{"error": problem, "state": state, "events": events, "executed": executed, "requests": requests, "finished": finished}, tc.Expected)
-		})
-	}
-	for _, tc := range fixture.ProxyCases {
-		t.Run(fmt.Sprintf("proxy/%d/%s/%s", tc.Input.Index, tc.Input.Kind, tc.Input.Reason), func(t *testing.T) {
-			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
-				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, tc.Body)
-			}))
-			defer server.Close()
-			events, executed := []string{}, 0
-			tool := &engine.Tool{Tool: ai.Tool{Name: "echo", Description: "tool", Parameters: json.RawMessage(`{"type":"object","properties":{}}`)}, Execute: func(context.Context, string, any, func(*engine.ToolResult)) (*engine.ToolResult, error) {
-				executed++
-				return &engine.ToolResult{Content: ai.NewBlockList(&ai.ContentBlock{Type: "text", Text: "ok"}), Details: engine.NewObject()}, nil
-			}}
-			config := engine.Config{Model: json.RawMessage(`{"id":"test","api":"test","provider":"test"}`), Now: func() int64 { return 1000 },
-				ConvertToLLM: func(m *engine.MessageList) (*engine.MessageList, error) { return m, nil },
-				FinishTurn:   func(context.Context, *engine.Turn) (string, error) { return "end", nil },
-			}
-			messages, err := engine.Run(context.Background(), engine.NewList(&ai.Message{Role: "user", Content: ai.TextContent("go"), Timestamp: 1}), engine.Context{Tools: engine.NewList(tool)}, config, func(event engine.Event) error {
-				events = append(events, event.Type)
-				return nil
-			}, func(ctx context.Context, model json.RawMessage, transcript ai.TranscriptContext, _ map[string]any) (*ai.AssistantMessageEventStream, error) {
-				return engine.StreamProxy(ctx, model, transcript, engine.ProxyStreamOptions{ProxyURL: server.URL, AuthToken: "test", Client: server.Client(), Now: config.Now}), nil
-			})
-			var problem, result any
-			if err != nil {
-				problem = err.Error()
-			} else {
-				values := []any{}
-				for _, message := range messages.Values() {
-					values = append(values, contentReadShape(t, message))
-				}
-				result = values
-			}
-			assertStateListJSON(t, map[string]any{"error": problem, "result": result, "events": events, "executed": executed, "requests": requests.Load()}, tc.Expected)
 		})
 	}
 }

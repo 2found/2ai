@@ -44,10 +44,6 @@ func nativeFailureKind(cause error, host bool) string {
 		if e != nil {
 			status = e.Status
 		}
-	case *AnthropicClientError:
-		if e != nil {
-			status = e.Status
-		}
 	case *PiMessagesResponseError:
 		if e != nil {
 			status = e.Status

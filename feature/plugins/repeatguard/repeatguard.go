@@ -101,9 +101,6 @@ func (p Plugin) BeginRun(_ context.Context, info agentcore.RunInfo) (agentcore.E
 // Default installs the guard with the default thresholds.
 func Default() Plugin { return Plugin{} }
 
-// At installs the guard with explicit thresholds (each at least 2).
-func At(thresholds ...int) Plugin { return Plugin{Thresholds: thresholds} }
-
 // resolve validates the settings and builds one run's guard. A malformed
 // threshold list is an error rather than a silent default: a deployment that
 // meant to nudge at 3 and typoed a 0 should hear about it at composition, not

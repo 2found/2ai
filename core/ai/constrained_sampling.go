@@ -1,8 +1,7 @@
 package ai
 
 // This file ports Pi api/constrained-sampling.ts. It operates on the native
-// Tool contract; legacy tool-schema adaptation remains separate until callers
-// migrate to native provider requests. See LICENSE.pi and port-status.json.
+// Tool contract. See LICENSE.pi and port-status.json.
 
 import (
 	"bytes"

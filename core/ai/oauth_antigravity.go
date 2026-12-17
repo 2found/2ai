@@ -23,7 +23,7 @@ import (
 // Cloud Code Assist pair shipped by the antigravity/hub client), then must
 // resolve the account's Cloud Code project before any request: loadCodeAssist
 // tells whether the account already has one, otherwise a free-tier
-// onboardUser LRO creates it. The wire client sends the project on every
+// onboardUser LRO creates it. The native transport sends the project on every
 // envelope, so the credential stores it.
 //
 // Mirrored from internal/oauth/login.go (exchangeCode + enrich + the

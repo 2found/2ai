@@ -4,9 +4,10 @@
 assembles the others.
 
 `preset.Plugins(cfg)` returns the plugin list that reproduces
-`agentcore.New(cfg)`, and `preset_test.go` proves the two agree field by field
-via `Describe()`. If the plugin surface ever drifts from `Config`, that test
-fails.
+`agentcore.New(cfg)`: `agentcore.ConfigPlugin` applies every core field through
+the same `ApplyConfig` that `New` uses, and the goal and memory plugins add the
+enforcement core cannot import. Parity holds by construction, not by a mirror
+kept in step.
 
 `preset.Full(cfg, opts)` is that list **plus** the capabilities `Config` has no
 field for: `spill`, `jobs`, `repeat_guard`, `session_query`, plus opt-in todo, subagents, advisor, ask and finish guards. The split is load-bearing — `Plugins` is pinned to
@@ -16,9 +17,9 @@ where a deployment starts; `Plugins` is where the parity proof lives.**
 
 Every `Options` field degrades to *off*, never to *wrong*. A nil `Spill` leaves
 the loop's own head+tail truncation in place rather than minting locators into a
-store that dies with the process — the locator is written to the durable session
-log, so an in-memory store would make a resumed run read its own spill back as
-not-found.
+store that dies with the process — the locator is written to the native
+checkpoint, so an in-memory store would make a resumed run read its own spill
+back as not-found.
 
 ## Model Experience
 
@@ -30,9 +31,10 @@ It is the starting point for a custom agent. Take the default list, drop or
 replace what you want to change, append your own, and build:
 
 ```go
-ps := preset.Plugins(cfg)
-ps = preset.Replace(ps, agentcore.PolicyDenyAll()) // replace the permission policy
-ps = append(ps, myCapability{})                  // add a capability
+ps := preset.Full(cfg, opts)
+ps = preset.Replace(ps, todo.Plugin{Store: plan, CheckCompletion: true}) // swap one capability
+ps = preset.Without(ps, "session_query")                                // drop one
+ps = append(ps, myCapability{})                                         // add one
 agent, err := agentcore.Build(ps...)
 ```
 
@@ -41,7 +43,8 @@ registry setters, hooks and per-run extensions; they cannot replace the loop.
 
 Two tests here carry the architectural claims:
 
-- **`TestPluginCompositionMatchesNew`** — the two entry points cannot drift.
+- **`TestPluginsAgreesWithNew`** — the two entry points advertise the same
+  tools.
 - **`TestEjectRemovesEveryTrace`** — building the same agent with and without a
   capability leaves *no sign* of it in the one without: no tool, no name in the
   extension list. This is the test that fails if someone re-couples the loop to
@@ -50,9 +53,6 @@ Two tests here carry the architectural claims:
 
 ## Known limitations and deferred work
 
-- **Parity is checked through `Describe()`**, so a Config field that `Describe`
-  does not report could drift undetected. The test guards against a vacuous pass
-  by asserting the dump is not thin, but that is a proxy, not a proof.
 - **`Replace` appends.** A replacement lands at the end of the list rather than
   in the original position. Seams are keyed and hooks are prioritized, but extension stop guards
   run in registration order. Preserve that order when replacing guards. Full
@@ -64,7 +64,7 @@ validates checkpoints and effect receipts directly.
 
 `Full` additionally accepts `GoalLifecycle` (an opt-in goal plugin configuration),
 `AdvisorOptions` (cadence/caps for `NativeAdvisor`), and `ConsolidateMemory` (native
-rollout distillation when the configured store implements the optional durable
+rollout distillation when the configured store implements the optional
 consolidation contract). Zero values preserve the earlier composition behavior.
 Use `MemoryWorker` to defer distillation and `OnMemoryConsolidationError` to
 observe staging/background failures. The callback does not fail a completed

@@ -52,7 +52,7 @@ func (t *ReadFileTool) Schema() agentcore.ToolSchema {
 		Description: "Read a UTF-8 text file from the agent workspace. Content is returned with " +
 			"cat -n style line numbers so you can cite exact lines. Use offset and limit to read a " +
 			"window of a large file; a truncated read ends with the exact offset to continue from. " +
-			"The result includes a content_hash required by edit and edit_lines to reject stale edits. " +
+			"The result includes a content_hash required by edit to reject stale edits. " +
 			"Use byte_offset and byte_limit to page through files above 16MB or the suffix of an oversized line. " +
 			"The path must be relative and cannot escape the workspace.",
 		Parameters: map[string]any{
@@ -253,7 +253,7 @@ func (t *WriteFileTool) Schema() agentcore.ToolSchema {
 	return agentcore.ToolSchema{
 		Name: ToolWriteFile,
 		Description: "Create or replace a UTF-8 text file inside the agent workspace. Replacing an existing file requires " +
-			"expected_hash: the content_hash from your latest read, write, edit, or edit_lines result for that " +
+			"expected_hash: the content_hash from your latest read, write, or edit result for that " +
 			"path, so a file you have not read (or that changed since) is never overwritten. The write is atomic. The result " +
 			"includes a content_hash for a subsequent edit. Parent directories are created; paths must be relative and cannot " +
 			"escape the workspace.",
@@ -265,7 +265,7 @@ func (t *WriteFileTool) Schema() agentcore.ToolSchema {
 				"path":                    map[string]any{"type": "string", "description": "Workspace-relative file path."},
 				"content":                 map[string]any{"type": "string", "description": "Complete file content to write."},
 				"expected_hash":           map[string]any{"type": "string", "description": "Required when the file exists: content_hash of the current complete file. Omit when creating a new file."},
-				"allow_partial_overwrite": map[string]any{"type": "boolean", "description": "Explicitly confirm a full-file replacement after a partial read. Requires expected_hash. Prefer edit/edit_lines for partial reads."},
+				"allow_partial_overwrite": map[string]any{"type": "boolean", "description": "Explicitly confirm a full-file replacement after a partial read. Requires expected_hash. Prefer edit for partial reads."},
 			},
 			"required": []string{"path", "content"},
 		},
@@ -287,7 +287,7 @@ func (t *WriteFileTool) Run(ctx context.Context, args string) (string, error) {
 		return "", fmt.Errorf("write: %w", err)
 	}
 	if t.workspace.partialRead(rel) != "" && !in.AllowPartialOverwrite {
-		return "", fmt.Errorf("write: %s was only partially read; use edit/edit_lines, read the full file, or explicitly confirm allow_partial_overwrite with expected_hash", rel)
+		return "", fmt.Errorf("write: %s was only partially read; use edit, read the full file, or explicitly confirm allow_partial_overwrite with expected_hash", rel)
 	}
 	// Overwriting is hash-guarded exactly like edit: an existing file is
 	// replaced only when the caller names the snapshot it is replacing, so a
@@ -298,7 +298,7 @@ func (t *WriteFileTool) Run(ctx context.Context, args string) (string, error) {
 		return "", fmt.Errorf("write: %s is a directory", rel)
 	case statErr == nil:
 		if strings.TrimSpace(in.ExpectedHash) == "" {
-			return "", fmt.Errorf("write: %s already exists; read it and pass its content_hash as expected_hash to replace it, or use edit/edit_lines", rel)
+			return "", fmt.Errorf("write: %s already exists; read it and pass its content_hash as expected_hash to replace it, or use edit", rel)
 		}
 		hash, err := normalizeFileHash(in.ExpectedHash)
 		if err != nil {

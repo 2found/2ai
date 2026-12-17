@@ -3,43 +3,21 @@ package agentcore
 import "context"
 
 // Decision is the outcome of a permission check. The zero value refuses the
-// call, so a gate that forgets to decide fails closed. A refused or parked
-// decision carries a human-readable reason that is returned to the model (not
-// a silent failure) so it can adapt.
+// call, so a gate that forgets to decide fails closed. A refused decision
+// carries a human-readable reason that is returned to the model (not a silent
+// failure) so it can adapt.
 type Decision struct {
 	// Allow lets the call run.
 	Allow bool
-	// Ask parks the run on a human approval instead of running or refusing the
-	// call (Allow must be false). The run ends with a question built from the
-	// tool, its arguments and Reason; the human's answer reaches the model as a
-	// new user message, and the model re-issues the call if it still wants it.
-	// Recording the approval is the host's job: its Policy answers Allow for
-	// that call once the human has approved, which is why approval grants stay
-	// application state rather than agentcore state.
-	Ask bool
-	// Reason explains a refusal or an approval request.
+	// Reason explains a refusal.
 	Reason string
-	// Arguments, when non-empty, replaces the call's JSON arguments for every
-	// later gate and for execution (path normalization, clamping a limit,
-	// stripping a field). The replacement is validated against the tool's
-	// schema again and recorded on the trace.
-	Arguments string
 }
 
 // Allowed is a convenience constructor for a permitted decision.
 func Allowed() Decision { return Decision{Allow: true} }
 
-// AllowedWith permits the call with replacement JSON arguments.
-func AllowedWith(arguments string) Decision { return Decision{Allow: true, Arguments: arguments} }
-
 // Blocked is a convenience constructor for a denied decision.
 func Blocked(reason string) Decision { return Decision{Allow: false, Reason: reason} }
-
-// AskApproval parks the call on a human approval (see Decision.Ask).
-func AskApproval(reason string) Decision { return Decision{Ask: true, Reason: reason} }
-
-// refused reports a decision that ends evaluation: neither allowed nor parked.
-func (d Decision) refused() bool { return !d.Allow && !d.Ask }
 
 // Policy decides whether a tool call may execute. It is default-deny: a project
 // starts with no tools permitted until the user opts in. The consumer supplies
@@ -103,8 +81,7 @@ func (a *AllowList) PermittedTools(_ context.Context, all []string) []string {
 // the chain must allow a call, so a delegate composed with a broader policy
 // than its parent still cannot do anything the parent could not.
 
-// policyChain is an intersection of policies: the strictest answer wins
-// (refuse over ask over allow), and argument rewrites thread through in order.
+// policyChain is an intersection of policies: the first refusal wins.
 type policyChain []Policy
 
 type delegatingPoliciesKey struct{}
@@ -153,37 +130,22 @@ func narrowPolicy(parent Policy, narrow []Policy) Policy {
 type chainPolicy struct{ chain policyChain }
 
 func (p chainPolicy) Allow(ctx context.Context, call ToolCall) Decision {
-	d := Allowed()
 	for _, policy := range p.chain {
-		next := policy.Allow(ctx, call)
-		d, call = mergeDecision(d, next, call)
-		if d.refused() {
-			return d
+		if d := policy.Allow(ctx, call); !d.Allow {
+			return refusal(d)
 		}
 	}
-	return d
+	return Allowed()
 }
 
 func (p chainPolicy) PermittedTools(ctx context.Context, all []string) []string {
 	return p.chain.PermittedTools(ctx, all)
 }
 
-// mergeDecision folds the next gate's answer into the decision so far. A
-// refusal ends evaluation, an approval request is sticky, and an argument
-// rewrite applies to the call every later gate sees.
-func mergeDecision(so Decision, next Decision, call ToolCall) (Decision, ToolCall) {
-	if next.refused() {
-		if next.Reason == "" {
-			next.Reason = "tool call refused"
-		}
-		return next, call
+// refusal gives a refusing decision a reason the model can read.
+func refusal(d Decision) Decision {
+	if d.Reason == "" {
+		d.Reason = "tool call refused"
 	}
-	if next.Arguments != "" {
-		call.Arguments = next.Arguments
-		so.Arguments = next.Arguments
-	}
-	if next.Ask && !so.Ask {
-		so.Allow, so.Ask, so.Reason = false, true, next.Reason
-	}
-	return so, call
+	return d
 }

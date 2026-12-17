@@ -1,24 +1,25 @@
 package engine
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
 	"math"
 	"reflect"
 	"strconv"
 	"strings"
 
-	"github.com/2found/2ai/core/ai/jscompat"
-
 	"github.com/2found/2ai/core/ai"
+	"github.com/2found/2ai/core/ai/jscompat"
 	"github.com/2found/2ai/core/jsonjs"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// validateArguments follows Pi's serialized JSON-schema path. It clones the
-// arguments before optional-null normalization and primitive coercion.
-func validateArguments(tool ai.Tool, raw json.RawMessage) (any, error) {
+// prepareArguments turns a call's raw arguments into the value its tool runs
+// with: optional properties sent as null are dropped, and primitives a model
+// sent as the wrong JSON type ("5" for an integer, "true" for a boolean) are
+// converted when the schema says which type it wants. It does not validate:
+// the host that executes the tool checks the result against the tool's schema,
+// and its error is what the model reads.
+func prepareArguments(tool ai.Tool, raw json.RawMessage) (any, error) {
 	schema, err := jsonjs.DecodeJSON(tool.Parameters)
 	if err != nil {
 		return nil, err
@@ -32,97 +33,40 @@ func validateArguments(tool ai.Tool, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	normalizeNulls(args, schema)
-	compiled, err := compileSchema(schema, tool.Parameters, raw)
-	if err != nil {
-		return nil, err
-	}
 	coerced := coerce(args, schema)
 	if !sameValue(coerced, args) {
-		// Pi's primitive root replacement returns the original argument when
-		// the converted primitive fails validation, without throwing.
+		// A converted primitive root that its schema still rejects is sent
+		// as the model wrote it.
 		_, a := args.(map[string]any)
 		_, b := coerced.(map[string]any)
-		if !a || !b {
-			if compiled.Validate(coerced) == nil {
-				return orderedArgumentValue(coerced, template), nil
-			}
-			return orderedArgumentValue(args, template), nil
+		if (a && b) || accepts(coerced, schema) {
+			args = coerced
 		}
-		args = coerced
-	}
-	if err := compiled.Validate(args); err != nil {
-		original, decodeErr := jsonjs.DecodeJSON(raw)
-		if decodeErr != nil {
-			return nil, decodeErr
-		}
-		canonical, marshalErr := marshalArguments(original, raw)
-		if marshalErr != nil {
-			return nil, marshalErr
-		}
-		var pretty bytes.Buffer
-		if indentErr := json.Indent(&pretty, canonical, "", "  "); indentErr != nil {
-			return nil, indentErr
-		}
-		orderedSchema, marshalErr := marshalArguments(schema, tool.Parameters)
-		if marshalErr != nil {
-			return nil, marshalErr
-		}
-		orderedArgs, marshalErr := marshalArguments(args, raw)
-		if marshalErr != nil {
-			return nil, marshalErr
-		}
-		lines := orderedValidationLines(err.(*jsonschema.ValidationError), orderedSchema, orderedArgs)
-		return nil, fmt.Errorf("Validation failed for tool \"%s\":\n%s\n\nReceived arguments:\n%s", tool.Name, strings.Join(lines, "\n"), pretty.String())
 	}
 	return orderedArgumentValue(args, template), nil
 }
 
-func compileSchema(schema any, source ...json.RawMessage) (*argumentValidator, error) {
+// matches reports whether schema accepts value, and whether schema compiled.
+// It only chooses between union branches and optional nulls; it is not the
+// validation a tool call is held to.
+func matches(value, schema any) (bool, bool) {
 	compiler := jsonschema.NewCompiler()
-	// Pi recognizes contains bounds and newer object keywords alongside
-	// legacy tuple items. Draft 2019 preserves that tuple representation.
 	compiler.DefaultDraft(jsonschema.Draft2019)
 	compiler.UseLoader(nil)
-	compiler.UseRegexpEngine(compileArgumentRegexp)
-	registerArgumentNumbers(compiler)
-	registerArgumentScalars(compiler)
-	registerArgumentFormats(compiler)
-	registerArgumentArrays(compiler)
-	var schemaSource, argumentSource json.RawMessage
-	if len(source) > 0 {
-		schemaSource = source[0]
-	}
-	if len(source) > 1 {
-		argumentSource = source[1]
-	}
-	orderedSchema, err := marshalArguments(schema, schemaSource)
-	if err != nil {
-		return nil, err
-	}
-	validator := &argumentValidator{source: argumentSource}
-	registerArgumentObjects(compiler, orderedSchema, validator)
-	const resource = "https://agentcore.local/pi-tool.json"
-	locations := map[string]string{}
-	if err := registerArgumentComposition(compiler, locations); err != nil {
-		return nil, err
-	}
-	if err := compiler.AddResource(resource, compilerSchema(schema, "", locations)); err != nil {
-		return nil, err
+	const resource = "https://agentcore.local/tool-argument.json"
+	if err := compiler.AddResource(resource, schema); err != nil {
+		return false, false
 	}
 	compiled, err := compiler.Compile(resource)
-	if err != nil {
-		return nil, err
-	}
-	validator.schema, validator.locations = compiled, locations
-	return validator, nil
-}
-
-func matches(value, schema any) (bool, bool) {
-	compiled, err := compileSchema(schema)
 	if err != nil {
 		return false, false
 	}
 	return compiled.Validate(value) == nil, true
+}
+
+func accepts(value, schema any) bool {
+	ok, valid := matches(value, schema)
+	return ok && valid
 }
 
 func normalizeNulls(value, rawSchema any) {

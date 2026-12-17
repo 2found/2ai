@@ -255,3 +255,40 @@ func TestFallbackAttemptCarriesRungAndFirstOutput(t *testing.T) {
 		t.Fatal(err, seen)
 	}
 }
+
+// The last rung has no fallback after it, so the default policy keeps trying
+// there longer; earlier rungs still escalate after MaxAttempts. A policy that
+// does not set LastRungAttempts keeps its count on every rung.
+func TestFallbackLastRungGetsTheLongerBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		policy        protocol.RetryPolicy
+		primary, last int
+	}{
+		{name: "default", policy: protocol.DefaultRetryPolicy(), primary: 3, last: 8},
+		{name: "host policy", policy: protocol.RetryPolicy{MaxAttempts: 2}, primary: 2, last: 2},
+		{name: "smaller than max", policy: protocol.RetryPolicy{MaxAttempts: 4, LastRungAttempts: 2}, primary: 4, last: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := map[string]int{}
+			busy := func(ctx context.Context, model json.RawMessage, _ TranscriptContext, _ map[string]any) (*AssistantMessageEventStream, error) {
+				var selected struct{ ID string }
+				_ = json.Unmarshal(model, &selected)
+				calls[selected.ID]++
+				return nil, &protocol.ProviderError{Status: 503, Message: "busy"}
+			}
+			provider := FallbackProvider{Retry: tc.policy, Wait: func(context.Context, time.Duration) error { return nil },
+				Candidates: []FallbackCandidate{{Model: json.RawMessage(`{"id":"primary"}`), Stream: busy}, {Model: json.RawMessage(`{"id":"last"}`), Stream: busy}}}
+			stream, err := provider.Stream(context.Background(), nil, TranscriptContext{}, nil)
+			if err == nil {
+				_, err = stream.Result(context.Background())
+			}
+			if err == nil {
+				t.Fatal("a provider that never answers must fail")
+			}
+			if calls["primary"] != tc.primary || calls["last"] != tc.last {
+				t.Fatalf("calls = %v, want primary %d, last %d", calls, tc.primary, tc.last)
+			}
+		})
+	}
+}

@@ -65,60 +65,6 @@ func TestShellToolMapsHostUserForWritableWorkspace(t *testing.T) {
 	}
 }
 
-// computer_use is the persistent, network-enabled, writable profile and must
-// thread the conversation session id from the context onto the exec so the
-// backend reuses one container across calls.
-func TestComputerUseToolThreadsSessionAndLimits(t *testing.T) {
-	ws, err := NewWorkspace(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewWorkspace: %v", err)
-	}
-	stub := &stubSandbox{result: agentcore.SandboxResult{ExitCode: 0, Stdout: "ok\n"}}
-	tool := NewComputerUseTool(stub, ws, "pypi.org", "files.pythonhosted.org")
-
-	if tool.Name() != ToolComputerUse {
-		t.Fatalf("name = %q, want %q", tool.Name(), ToolComputerUse)
-	}
-
-	ctx := agentcore.WithSandboxSession(context.Background(), "conv-123")
-	if _, err := tool.Run(ctx, `{"command":"pip install python-docx"}`); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if stub.last.Session != "conv-123" {
-		t.Fatalf("session = %q, want conv-123", stub.last.Session)
-	}
-	// The computer-use envelope is the opposite of bash's lock: network on,
-	// writable fs, so installs work.
-	if c := stub.last.Constraints; !c.Network || !c.WritableFS || strings.Join(c.NetworkAllow, ",") != "pypi.org,files.pythonhosted.org" {
-		t.Fatalf("expected allowlisted networked writable constraints, got %+v", c)
-	}
-	// Without an allowlist the session is offline, never silently open.
-	if _, err := NewComputerUseTool(stub, ws).Run(ctx, `{"command":"true"}`); err != nil {
-		t.Fatal(err)
-	}
-	if stub.last.Constraints.Network {
-		t.Fatalf("computer_use with no allowlist must be offline, got %+v", stub.last.Constraints)
-	}
-	// Workspace is mounted read-write so produced files persist on the host.
-	if len(stub.last.Mounts) != 1 || stub.last.Mounts[0].ReadOnly {
-		t.Fatalf("expected one rw workspace mount, got %+v", stub.last.Mounts)
-	}
-}
-
-// Without a session on the context the computer_use tool still runs (degrades to
-// an ephemeral execution) rather than failing.
-func TestComputerUseToolWithoutSessionDegrades(t *testing.T) {
-	ws, _ := NewWorkspace(t.TempDir())
-	stub := &stubSandbox{result: agentcore.SandboxResult{ExitCode: 0}}
-	tool := NewComputerUseTool(stub, ws)
-	if _, err := tool.Run(context.Background(), `{"command":"echo hi"}`); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if stub.last.Session != "" {
-		t.Fatalf("expected empty session, got %q", stub.last.Session)
-	}
-}
-
 // TestShellToolSpillsOversizedOutput: output past the visible cap is persisted
 // to the workspace with a tail note naming the path (which middle-truncation
 // preserves), so the overflow is recoverable instead of lost.

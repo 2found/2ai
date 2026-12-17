@@ -174,7 +174,7 @@ func TestRevisedGoalIsWhatTheModelReadsAndTheGateEnforces(t *testing.T) {
 		}
 	}
 
-	plugin, trail := goal.UntilRevisable(origGoal)
+	plugin, trail := untilRevisable(origGoal)
 	limits := agentcore.DefaultLimits()
 	limits.MaxTurns = 10
 	limits.MaxToolCalls = 10
@@ -256,7 +256,7 @@ func TestRevisedGoalIsWhatTheModelReadsAndTheGateEnforces(t *testing.T) {
 func TestRevisedGoalIsDurable(t *testing.T) {
 	makeAgent := func(stream ai.StreamFn) *agentcore.Agent {
 		t.Helper()
-		plugin, _ := goal.UntilRevisable(origGoal)
+		plugin, _ := untilRevisable(origGoal)
 		a, err := agentcore.Build(agentcore.ConfigPlugin(agentcore.Config{NativeProvider: nativeProvider(stream), Model: "test", Policy: agentcore.NewAllowList(goal.ToolName)}), plugin)
 		if err != nil {
 			t.Fatal(err)
@@ -380,8 +380,8 @@ func TestTheToolIsOptIn(t *testing.T) {
 		plugin goal.Plugin
 		want   bool
 	}{
-		{"Until is not revisable", goal.Until(origGoal), false},
-		{"UntilRevisable is", func() goal.Plugin { p, _ := goal.UntilRevisable(origGoal); return p }(), true},
+		{"Until is not revisable", goal.Plugin{Goal: origGoal}, false},
+		{"UntilRevisable is", func() goal.Plugin { p, _ := untilRevisable(origGoal); return p }(), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prov := &scriptProvider{}
@@ -421,7 +421,7 @@ func TestRevisionRequiresAReason(t *testing.T) {
 		return nativeAnswer("done\n" + goal.Done)
 	}
 
-	plugin, trail := goal.UntilRevisable(origGoal)
+	plugin, trail := untilRevisable(origGoal)
 	limits := agentcore.DefaultLimits()
 	agent, err := agentcore.Build(agentcore.ConfigPlugin(agentcore.Config{
 		NativeProvider: nativeProvider(prov.Stream), Model: "test",
@@ -457,4 +457,11 @@ func TestRestatingTheSameGoalChangesNothing(t *testing.T) {
 	if !st.Update(newGoal, theReason) {
 		t.Fatal("a real revision was rejected")
 	}
+}
+
+// untilRevisable gates the run on a condition the agent may restate; the
+// returned Store is the revision trail.
+func untilRevisable(condition string) (goal.Plugin, *goal.Store) {
+	st := goal.NewStore(condition)
+	return goal.Plugin{Goal: condition, Revisable: true, Store: st}, st
 }

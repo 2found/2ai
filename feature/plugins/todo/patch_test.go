@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
-
-	"github.com/2found/2ai/core/agentcore"
 )
 
 func TestPhasedPatchAtomicAndCheckpointed(t *testing.T) {
@@ -45,26 +43,5 @@ func TestPhasedPatchAtomicAndCheckpointed(t *testing.T) {
 	s.Set([]Item{{Content: strings.Repeat("ế", 100), Status: StatusPending}})
 	if !utf8.ValidString(s.Render()) {
 		t.Fatal("split UTF-8")
-	}
-}
-func TestPatchReceiptRecoveryIgnoresRejectedDeltas(t *testing.T) {
-	ctx := context.Background()
-	log := agentcore.NewMemorySessionStore()
-	for _, trace := range []agentcore.ToolTrace{
-		{Tool: ToolName, Allowed: true, Args: `{"items":[{"id":"a","content":"inspect","status":"pending"}]}`},
-		{Tool: PatchToolName, Allowed: true, Args: `{"operations":[{"action":"replace","id":"a","item":{"content":"verified","phase":"verify","status":"completed"}}]}`},
-		{Tool: PatchToolName, Allowed: false, Args: `{"operations":[{"action":"remove","id":"a"}]}`},
-	} {
-		raw, _ := json.Marshal(map[string]any{"result": map[string]any{"details": agentcore.ToolOutcome{Executed: true, Trace: trace}}})
-		if err := log.Append(ctx, "plan", agentcore.SessionEntry{Kind: agentcore.EntryNativeEffectDone, Content: string(raw)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s := NewStore()
-	if _, err := With(s).BeginRun(ctx, agentcore.RunInfo{Session: log, SessionID: "plan"}); err != nil {
-		t.Fatal(err)
-	}
-	if len(s.List()) != 1 || s.List()[0].Status != StatusCompleted || s.List()[0].Phase != "verify" {
-		t.Fatal(s.List())
 	}
 }

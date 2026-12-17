@@ -11,12 +11,6 @@ import (
 var codexNativeSockets = newCodexSocketCache()
 var codexNativePolicy = newCodexTransportPolicy()
 
-// StreamCodexResponses selects the native WebSocket/SSE path using Pi's
-// transport option and session fallback memory. apiKey is an OAuth access token.
-func StreamCodexResponses(ctx context.Context, rawModel json.RawMessage, transcript TranscriptContext, options CodexResponsesStreamOptions) *AssistantMessageEventStream {
-	return streamCodexResponses(ctx, rawModel, transcript, options, false)
-}
-
 func appendCodexTransportDiagnostic(acc *codexResponsesAccumulator, err error, started bool, prepared *codexPreparedRequest, options CodexResponsesStreamOptions) {
 	name := "Error"
 	info := map[string]any{"message": err.Error()}
@@ -84,7 +78,3 @@ func runCodexCombined(ctx context.Context, acc *codexResponsesAccumulator, rawMo
 	acc.finish(ctx)
 	return nil
 }
-
-// CloseCodexResponsesSessions releases cached sockets for one session, or all
-// sessions when session is empty. As in Pi, closing does not reset fallback memory.
-func CloseCodexResponsesSessions(session string) { codexNativeSockets.closeSessions(session) }

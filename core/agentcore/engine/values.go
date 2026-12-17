@@ -13,4 +13,3 @@ const Undefined = jsonjs.Undefined
 const Null = jsonjs.Null
 
 func NewObject(properties ...Property) *Object { return jsonjs.NewObject(properties...) }
-func NewArray(values ...any) *Array            { return jsonjs.NewArray(values...) }

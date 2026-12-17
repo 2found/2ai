@@ -102,9 +102,6 @@ against what was actually stored rather than what was sent.
 - **Native checkpoints preserve the plan.** `RunResult.NativeState` stores
   items, statuses and the retired count. Pass it to `RunNative` on a fresh agent
   to continue. Start a new task with a new store and no prior checkpoint.
-- **Durable sessions recover accepted effects.** `BeginRun` reads successful
-  native `update_plan` receipts through `RunInfo.Session`. Requested, denied or
-  failed calls cannot replace the plan. `EntryLeaf` clears the session plan.
 
 ## Composition
 
@@ -122,17 +119,10 @@ plan tool that forgets is worse for the model than no plan tool at all.
 
 ## Known limitations and deferred work
 
-- **Durable session recovery reads the whole log.** `BeginRun` scans for the last accepted
-  `update_plan`, so on a windowed store whose window no longer reaches that call,
-  the plan does not come back — no worse than before the recovery existed, but
-  not a guarantee either. A dedicated entry kind would fix it, and that is core's
-  to own; see the goal plugin for how that split works.
 - **Folded steps are gone from the model's view for good.** The running count
   preserves that they happened, not what they were. A run that needs to recite
   its completed work should put that in its answer, not rely on the checklist.
-  The full un-folded list is still in the durable log, which is what
-  `internal/runtime`'s `/plan` command reads — so a human sees every step even
-  though the model sees a summary of the old ones.
+  A host that wants every step keeps the store's history itself.
 - **One plan per run.** Child runs automatically get a separate store;
   their updates cannot replace the parent plan.
 - **Nothing verifies the plan.** An item marked `completed` is completed because

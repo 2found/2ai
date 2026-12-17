@@ -103,54 +103,6 @@ func TestPiStreamOwnership(t *testing.T) {
 	}
 }
 
-func TestStreamListenerCanAwaitProvider(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	stream := ai.NewAssistantMessageEventStream()
-	message := &ai.Message{Role: "assistant", Content: ai.BlockContent(ai.ContentBlock{Type: "text", Text: "original"}), StopReason: "pending", Usage: &ai.Usage{}}
-	stream.Push(ai.AssistantMessageEvent{Type: "start", Partial: message})
-	start, finished := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(finished)
-		<-start
-		stream.Synchronize(func() {
-			message.Content.Blocks.Get(0).Text += "/provider"
-			message.StopReason = "stop"
-			stream.Push(ai.AssistantMessageEvent{Type: "done", Reason: "stop", Message: message})
-		})
-		stream.End()
-	}()
-	var retained engine.Event
-	_, err := engine.Run(ctx, engine.NewList(&ai.Message{Role: "user", Content: ai.TextContent("run")}), engine.Context{}, engine.Config{Model: json.RawMessage(`{"id":"m"}`), ConvertToLLM: func(m *engine.MessageList) (*engine.MessageList, error) { return m, nil }}, func(event engine.Event) error {
-		if event.Type == "message_start" && event.Message.Role == "assistant" {
-			retained = event
-			event.Message.Content.Blocks.Get(0).Text = "listener"
-			close(start)
-			if err := event.Await(func() error { _, err := stream.Result(ctx); return err }); err != nil {
-				return err
-			}
-			if event.Message.Content.Blocks.Get(0).Text != "listener/provider" {
-				t.Error("provider/listener lost shared block")
-			}
-		}
-		return nil
-	}, func(context.Context, json.RawMessage, ai.TranscriptContext, map[string]any) (*ai.AssistantMessageEventStream, error) {
-		return stream, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-finished
-	retained.Synchronize(func() {
-		if retained.Message.Content.Blocks.Get(0).Text != "listener/provider" {
-			t.Error("retained event lost provider edits")
-		}
-	})
-	if err := retained.Await(func() error { t.Error("expired event awaited work"); return nil }); err == nil {
-		t.Fatal("expired event yield accepted")
-	}
-}
-
 func TestLoopReadsTerminalMessageUnderProviderLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -177,33 +129,6 @@ func TestLoopReadsTerminalMessageUnderProviderLock(t *testing.T) {
 	}, func(event engine.Event) error {
 		if event.Type == "message_end" && event.Message.Role == "assistant" {
 			close(release)
-		}
-		return nil
-	}, func(context.Context, json.RawMessage, ai.TranscriptContext, map[string]any) (*ai.AssistantMessageEventStream, error) {
-		return stream, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLoopTerminalEventCanAwaitLateProviderWork(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	stream := ai.NewAssistantMessageEventStream()
-	message := &ai.Message{Role: "assistant", Content: ai.BlockContent(), StopReason: "stop", Usage: &ai.Usage{Input: 1}}
-	stream.Push(ai.AssistantMessageEvent{Type: "done", Reason: "stop", Message: message})
-	release := make(chan struct{})
-	go func() { <-release; stream.Synchronize(func() { message.Usage.Input = 2 }); stream.End() }()
-	_, err := engine.Run(ctx, engine.NewList(&ai.Message{Role: "user", Content: ai.TextContent("run")}), engine.Context{}, engine.Config{Model: json.RawMessage(`{"id":"m"}`), ConvertToLLM: func(m *engine.MessageList) (*engine.MessageList, error) { return m, nil }}, func(event engine.Event) error {
-		if event.Type == "agent_end" {
-			close(release)
-			if err := event.Await(func() error { return stream.WaitForEnd(ctx) }); err != nil {
-				return err
-			}
-			if event.Messages.Get(event.Messages.Len()-1) != message || message.Usage.Input != 2 {
-				t.Error("terminal event lost late provider work")
-			}
 		}
 		return nil
 	}, func(context.Context, json.RawMessage, ai.TranscriptContext, map[string]any) (*ai.AssistantMessageEventStream, error) {

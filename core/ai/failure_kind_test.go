@@ -21,7 +21,7 @@ func TestNativeFailureKindUsesStructuralMetadata(t *testing.T) {
 		{nil, false, "none"},
 		{&protocol.ProviderError{Status: 401, Message: "SECRET"}, false, "provider_auth"},
 		{&codexHTTPError{Status: 429, Message: "SECRET"}, false, "provider_rate_limit"},
-		{&AnthropicClientError{Status: 503, Message: "SECRET"}, false, "provider_unavailable"},
+		{&PiMessagesResponseError{Status: 503, Message: "SECRET"}, false, "provider_unavailable"},
 		{&codexProtocolError{Message: "SECRET", Payload: "SECRET"}, false, "provider_protocol"},
 		{&json.SyntaxError{Offset: 100}, false, "provider_decode"},
 		{&protocol.ProviderError{Status: 503, Message: "SECRET"}, true, "host_callback"},

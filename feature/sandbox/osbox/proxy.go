@@ -30,7 +30,6 @@ type proxy struct {
 
 	mu     sync.Mutex
 	denied []string // host[:port], first refusal order
-	conns  sync.WaitGroup
 	closed chan struct{}
 }
 

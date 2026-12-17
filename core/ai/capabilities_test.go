@@ -10,7 +10,7 @@ import (
 	"github.com/2found/2ai/core/ai/protocol"
 )
 
-func TestWiredListModelsOverlaysAndRetainsLiveCapabilities(t *testing.T) {
+func TestListModelsOverlaysLiveCapabilities(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"data":[{
 			"id":"text-only",
@@ -45,14 +45,6 @@ func TestWiredListModelsOverlaysAndRetainsLiveCapabilities(t *testing.T) {
 		t.Fatalf("listed capabilities = %+v", caps)
 	}
 
-	capable, ok := provider.(protocol.ModelCapabilityProvider)
-	if !ok {
-		t.Fatal("wired provider lost ModelCapabilityProvider")
-	}
-	retained := capable.ModelCapabilities("text-only")
-	if retained.Tools != protocol.CapabilityUnsupported || retained.ReasoningEffort != protocol.CapabilitySupported {
-		t.Fatalf("retained capabilities = %+v", retained)
-	}
 }
 
 func TestDiscoveredCapabilitiesNeverTreatsMissingMetadataAsUnsupported(t *testing.T) {
@@ -122,29 +114,6 @@ func TestAntigravityAdvertisesModelOutputCeilings(t *testing.T) {
 	}
 	if got := CapabilitiesFor(VendorGoogleAntigravity, "gemini-3-pro").MaxOutputTokens; got != 65536 {
 		t.Fatalf("Gemini Antigravity max output = %d, want 65536", got)
-	}
-}
-
-func TestOpenAICompatSelectsConfiguredMaxTokenField(t *testing.T) {
-	completion := NewOpenAIProvider("k", "http://local", Compat{
-		MaxTokensField: "max_completion_tokens", SupportsTools: true,
-	}).encode(protocol.ChatRequest{Model: "reasoning", MaxTokens: 1234})
-	if completion.MaxCompletionTokens != 1234 || completion.MaxTokens != 0 {
-		t.Fatalf("completion-token request = %+v", completion)
-	}
-	standard := NewOpenAIProvider("k", "http://local", DefaultCompat()).encode(
-		protocol.ChatRequest{Model: "chat", MaxTokens: 5678},
-	)
-	if standard.MaxTokens != 5678 || standard.MaxCompletionTokens != 0 {
-		t.Fatalf("standard-token request = %+v", standard)
-	}
-}
-
-func TestAntigravityHonorsSmallerRequestedOutputLimit(t *testing.T) {
-	p := NewAntigravityProvider()
-	body := p.encode(protocol.ChatRequest{Model: "claude-sonnet-4-6", MaxTokens: 2048})
-	if body.Request.GenerationConfig == nil || body.Request.GenerationConfig.MaxOutputTokens != 2048 {
-		t.Fatalf("generation config = %+v, want maxOutputTokens=2048", body.Request.GenerationConfig)
 	}
 }
 

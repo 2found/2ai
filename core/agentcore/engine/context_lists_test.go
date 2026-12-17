@@ -119,6 +119,9 @@ func TestPiContextLists(t *testing.T) {
 		t.Fatal("unexpected context-list oracle coverage")
 	}
 	for _, tc := range fixture.Cases {
+		if tc.Input.Mode == "continue" {
+			continue // Continue is not an engine entry point
+		}
 		input := tc.Input
 		t.Run(input.Mode+"/"+input.Subject+"/"+input.Phase+"/"+input.Action, func(t *testing.T) {
 			observations, requests, executed := []map[string]any{}, [][]any{}, []map[string]string{}
@@ -287,8 +290,6 @@ func TestPiContextLists(t *testing.T) {
 			switch input.Mode {
 			case "run":
 				result, err = engine.Run(context.Background(), engine.NewList([]*ai.Message{loopListUser(10)}...), initial, config, emit, stream)
-			case "continue":
-				result, err = engine.Continue(context.Background(), initial, config, emit, stream)
 			case "agent":
 				agent, err = engine.NewAgent(engine.AgentOptions{InitialState: engine.InitialState{Model: model, Messages: initial.Messages.Values(), Tools: initial.Tools.Values()}, AgentConfig: engine.AgentConfig{Config: config, StreamFn: stream,
 					PrepareNextTurnWithContext: func(_ context.Context, turn *engine.Turn) (*engine.TurnUpdate, error) {

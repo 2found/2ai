@@ -13,18 +13,8 @@ func BuildCodexResponsesSimpleOptions(rawModel json.RawMessage, transcript Trans
 	return buildOpenAISimpleOptions(rawModel, transcript, rawOptions, false)
 }
 
-// StreamCodexResponsesSimpleSSE preserves streamSimple's synchronous API-key
-// check while executing the explicit SSE transport. It never obtains a token
-// from environment fallback or a different account's cached credential.
-func StreamCodexResponsesSimpleSSE(ctx context.Context, rawModel json.RawMessage, transcript TranscriptContext, options CodexResponsesStreamOptions) (*AssistantMessageEventStream, error) {
-	return streamCodexResponsesSimple(ctx, rawModel, transcript, options, true)
-}
-
 // StreamCodexResponsesSimple applies the simple-mode contract with native transport selection.
 func StreamCodexResponsesSimple(ctx context.Context, rawModel json.RawMessage, transcript TranscriptContext, options CodexResponsesStreamOptions) (*AssistantMessageEventStream, error) {
-	return streamCodexResponsesSimple(ctx, rawModel, transcript, options, false)
-}
-func streamCodexResponsesSimple(ctx context.Context, rawModel json.RawMessage, transcript TranscriptContext, options CodexResponsesStreamOptions, sseOnly bool) (*AssistantMessageEventStream, error) {
 	var model completionsModel
 	if err := json.Unmarshal(rawModel, &model); err != nil {
 		return nil, err
@@ -43,5 +33,5 @@ func streamCodexResponsesSimple(ctx context.Context, rawModel json.RawMessage, t
 		return nil, err
 	}
 	options.Options = prepared
-	return streamCodexResponses(ctx, rawModel, transcript, options, sseOnly), nil
+	return streamCodexResponses(ctx, rawModel, transcript, options, false), nil
 }

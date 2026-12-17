@@ -50,9 +50,6 @@ func TestPiSharedFailureUsage(t *testing.T) {
 		if err := agent.Prompt(context.Background(), loopListUser(1)); err != nil {
 			t.Fatal(err)
 		}
-		if err := agent.WaitForIdle(context.Background()); err != nil {
-			t.Fatal(err)
-		}
 	}
 	var shared *ai.Usage
 	probe := create(t)

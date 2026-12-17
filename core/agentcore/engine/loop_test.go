@@ -92,10 +92,13 @@ func TestPiLoopOracle(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	if fixture.UpstreamCommit != "eeac84ca92498ac18b6832754d01aef1d3c5f654" || len(fixture.Cases) != 143 {
+	if fixture.UpstreamCommit != "eeac84ca92498ac18b6832754d01aef1d3c5f654" || len(fixture.Cases) != 133 {
 		t.Fatal("unexpected oracle revision or coverage")
 	}
 	for _, tc := range fixture.Cases {
+		if tc.Input.Resume {
+			continue // Continue is not an engine entry point
+		}
 		t.Run(tc.Input.Name, func(t *testing.T) {
 			actual := runFixture(t, tc.Input)
 			var got, want any
@@ -430,11 +433,7 @@ func runFixture(t *testing.T, input loopInput) []byte {
 	if input.OmitStream {
 		stream = nil
 	}
-	if input.Resume {
-		messages, err = engine.Continue(ctx, current, config, sink, stream)
-	} else {
-		messages, err = engine.Run(ctx, engine.NewList(input.Prompts...), current, config, sink, stream)
-	}
+	messages, err = engine.Run(ctx, engine.NewList(input.Prompts...), current, config, sink, stream)
 	for _, update := range late {
 		update()
 	}

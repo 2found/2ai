@@ -105,7 +105,7 @@ func (h *ToolHost) nativeToolFactory(parent telemetry.Context, safeLabels map[st
 			return nil, err
 		}
 		tool.Label, tool.ExecutionMode = extra.Label, extra.ExecutionMode
-		for _, name := range []string{"label", "executionMode", "agentrayPrepareArguments"} {
+		for _, name := range []string{"label", "executionMode"} {
 			delete(tool.Extra, name)
 		}
 		original, _ := h.tools.Get(tool.Name)

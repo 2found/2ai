@@ -183,7 +183,7 @@ func TestPiTelemetryArrayProperties(t *testing.T) {
 				mutate()
 				after = project(recorder.GetSpans())
 			}
-			assertSchemaJSON(t, tc.Expected, map[string]any{"before": before, "after": after, "retained": project(retained), "settled": project(recorder.GetSpans()), "original": describeNamedArray(t, original, meta), "calls": calls, "applied": applied})
+			assertJSONEqual(t, tc.Expected, map[string]any{"before": before, "after": after, "retained": project(retained), "settled": project(recorder.GetSpans()), "original": describeNamedArray(t, original, meta), "calls": calls, "applied": applied})
 		})
 	}
 	for _, tc := range fixture.Clones {
@@ -222,7 +222,7 @@ func TestPiTelemetryArrayProperties(t *testing.T) {
 				self, _ := array.GetProperty("self")
 				return map[string]any{"array": describeNamedArray(t, array, meta), "meta": root.Get("meta").(*telemetry.Object).Get("n"), "same": named == root.Get("meta"), "proto": proto == root.Get("meta"), "self": self == array}
 			}
-			assertSchemaJSON(t, tc.Expected, map[string]any{"original": inspect(root), "clone": inspect(clone), "detached": clonedArray != array && clone.Get("meta") != meta})
+			assertJSONEqual(t, tc.Expected, map[string]any{"original": inspect(root), "clone": inspect(clone), "detached": clonedArray != array && clone.Get("meta") != meta})
 		})
 	}
 }
@@ -252,5 +252,23 @@ func TestNamedArrayIndexBoundaryAndIgnoredPayloads(t *testing.T) {
 	}
 	if len(recorder.GetSpans()) != 1 {
 		t.Fatal("ignored named payload rejected recording")
+	}
+}
+
+func assertJSONEqual(t *testing.T, expected json.RawMessage, value any) {
+	t.Helper()
+	actual, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(actual, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(expected, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Go: %s\nPi: %s", actual, expected)
 	}
 }

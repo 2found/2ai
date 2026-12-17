@@ -120,9 +120,9 @@ func (m *transcriptMemo) of(messages []json.RawMessage) []*messageFacts {
 	return out
 }
 
-// digest is PrefixDigest(messages[:count]) without rehashing a prefix an
-// earlier request already hashed. The bytes hashed are those of PrefixDigest:
-// the canonical JSON array of the prefix.
+// digest hashes the canonical JSON array of messages[:count] (semantic
+// identity, opaque numbers unrounded) without rehashing a prefix an earlier
+// request already hashed.
 func (m *transcriptMemo) digest(messages []json.RawMessage, count int) string {
 	valid := 0
 	for valid < len(m.marks) && valid < count && m.marks[valid] == m.mark(messages[valid]) {

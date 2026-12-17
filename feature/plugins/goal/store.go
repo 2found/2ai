@@ -17,7 +17,7 @@ import (
 // rewritten by compaction like anything else, and one that lived only in the
 // gate's own field could not be read by the tool that changes it. So the
 // condition is held here, the gate reads it, the tool writes it, and the loop
-// drains it into the durable log.
+// drains it into the native checkpoint.
 //
 // A nil *Store is not valid; the plugin always builds one.
 type Store struct {
@@ -94,8 +94,8 @@ func (s *Store) update(ctx context.Context, goal, reason string) (bool, error) {
 	return true, nil
 }
 
-// adopt brings the store to a condition that is ALREADY durable — the one the
-// loop recovered from the log — recording it in the trail without marking it
+// adopt brings the store to a condition that is ALREADY recorded — the one the
+// loop recovered from the checkpoint — recording it in the trail without marking it
 // pending.
 //
 // The distinction is the whole point of the drain flag. A recovered condition is

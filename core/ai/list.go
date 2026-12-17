@@ -17,8 +17,8 @@ const (
 	defaultGoogleBaseURL = "https://generativelanguage.googleapis.com"
 )
 
-// HTTPDoer is the injected HTTP seam so list-models and Chat share a client
-// and tests can point at httptest servers.
+// HTTPDoer is the injected HTTP seam for list-models and the native catalog
+// lookups, so a caller's proxy or a test's httptest server applies to them.
 type HTTPDoer interface {
 	Do(*http.Request) (*http.Response, error)
 }

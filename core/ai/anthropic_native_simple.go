@@ -6,13 +6,8 @@ import (
 	"math"
 )
 
-// BuildAnthropicSimpleOptions projects Pi's simple controls, including adaptive
+// buildAnthropicSimpleOptions projects Pi's simple controls, including adaptive
 // effort and the two context clamps around budget-based thinking.
-func BuildAnthropicSimpleOptions(rawModel json.RawMessage, transcript TranscriptContext, rawOptions json.RawMessage) (json.RawMessage, error) {
-	prepared, _, err := buildAnthropicSimpleOptions(rawModel, transcript, rawOptions)
-	return prepared, err
-}
-
 func buildAnthropicSimpleOptions(rawModel json.RawMessage, transcript TranscriptContext, rawOptions json.RawMessage) (json.RawMessage, *ThinkingTokenBudget, error) {
 	var model completionsModel
 	if err := json.Unmarshal(rawModel, &model); err != nil {
@@ -91,5 +86,5 @@ func StreamAnthropicSimple(ctx context.Context, rawModel json.RawMessage, transc
 		return nil, err
 	}
 	options.Options = prepared
-	return streamAnthropic(ctx, rawModel, transcript, options, numeric, nil), nil
+	return streamAnthropic(ctx, rawModel, transcript, options, numeric), nil
 }

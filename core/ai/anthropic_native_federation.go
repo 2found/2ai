@@ -18,19 +18,6 @@ import (
 
 type anthropicFederationConfig struct{ Rule, Organization, IdentityFile, ServiceAccount, Workspace string }
 
-// HasAnthropicFederationConfig reports whether Pi would select federation for
-// these controls. It only resolves configuration; it never reads or exchanges
-// an identity token. Hosts can use it before allowing an absent API key.
-func HasAnthropicFederationConfig(provider string, rawOptions json.RawMessage) bool {
-	controls := map[string]json.RawMessage{}
-	if len(rawOptions) > 0 {
-		if err := json.Unmarshal(rawOptions, &controls); err != nil {
-			return false
-		}
-	}
-	return anthropicFederation(provider, controls) != nil
-}
-
 func anthropicFederation(provider string, controls map[string]json.RawMessage) *anthropicFederationConfig {
 	if provider != "anthropic" || anthropicRequestAuth(provider, controls) == nil {
 		return nil

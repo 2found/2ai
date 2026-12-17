@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -110,17 +109,6 @@ func StreamDevinPooled(ctx context.Context, rawModel json.RawMessage, transcript
 func devinFail(ctx context.Context, out *AssistantMessageEventStream, cause error, aborted bool, now int64) {
 	recordNativeFailure(ctx, VendorDevin, cause, false)
 	devinFailStream(out, cause.Error(), aborted, now)
-}
-
-// devinStatusFromMessage extracts a leading HTTP status from a formatted
-// provider error ("Devin auth error 401 Unauthorized: …").
-func devinStatusFromMessage(message string) int {
-	for _, field := range strings.Fields(message) {
-		if n, err := strconv.Atoi(field); err == nil && n >= 400 && n < 600 {
-			return n
-		}
-	}
-	return 0
 }
 
 // devinFailStream settles the stream with a terminal error event.

@@ -77,11 +77,11 @@ func TestPiTranscriptOracle(t *testing.T) {
 				contentTexts = append(contentTexts, [2]string{ContentText(message.Content), ContentText(message.Content, "|")})
 			}
 			outputs := map[string]any{
-				"normalized": context, "initial": GetInitialSystemMessage(messages), "withoutInitial": WithoutInitialSystemMessage(messages),
+				"normalized": context, "initial": GetInitialSystemMessage(messages),
 				"current": GetCurrentSystemMessage(messages), "prompt": GetCurrentSystemPrompt(messages),
 				"collapsed": CollapseSystemMessages(context), "resolvedTrue": ResolveTranscript(context, true), "resolvedFalse": ResolveTranscript(context, false),
 				"currentTools": GetCurrentTools(messages), "declaredTools": GetDeclaredTools(messages),
-				"redefinitions": HasToolRedefinitions(messages), "nonAdditive": HasNonAdditiveToolChanges(messages),
+				"nonAdditive":   HasNonAdditiveToolChanges(messages),
 				"anchoredTools": ResolveTranscriptTools(messages, true), "flatTools": ResolveTranscriptTools(messages, false),
 				"systemTexts": systemTexts, "contentTexts": contentTexts,
 			}

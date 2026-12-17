@@ -2,25 +2,16 @@ package agentcore
 
 import (
 	"context"
+
 	"github.com/2found/2ai/core/ai"
 )
-
-// ConfigPlugin adapts a flat Config into a Plugin that writes every configured
-// seam to a Registry through ApplyConfig.
-func ConfigPlugin(cfg Config) Plugin {
-	return configPlugin{cfg: cfg}
-}
 
 // ModelPlugin installs the model spine into a Registry.
 type ModelPlugin struct {
 	NativeProvider    *ai.FallbackProvider
-	Provider          LLMProvider
 	Model             string
-	Capabilities      ModelCapabilities
 	ContextWindow     int
-	Escalation        []ModelRung
 	Retry             *RetryPolicy
-	RefreshKey        func(ctx context.Context, provider string) (string, error)
 	MaxTokens         int
 	ReasoningEffort   string
 	OutputSchema      *OutputSchema
@@ -40,31 +31,16 @@ func (p ModelPlugin) Register(r *Registry) error {
 			return err
 		}
 	}
-	if err := r.SetModel(p.Provider, p.Model); err != nil {
+	if err := r.SetModel(p.Model); err != nil {
 		return err
-	}
-	if p.Escalation != nil {
-		if err := r.SetEscalation(p.Escalation); err != nil {
-			return err
-		}
 	}
 	if p.ContextWindow > 0 {
 		if err := r.SetContextWindow(p.ContextWindow); err != nil {
 			return err
 		}
 	}
-	if p.Capabilities != (ModelCapabilities{}) {
-		if err := r.SetModelCapabilities(p.Capabilities); err != nil {
-			return err
-		}
-	}
 	if p.Retry != nil {
 		if err := r.SetRetry(*p.Retry); err != nil {
-			return err
-		}
-	}
-	if p.RefreshKey != nil {
-		if err := r.SetRefreshKey(p.RefreshKey); err != nil {
 			return err
 		}
 	}
@@ -140,16 +116,6 @@ func (PolicyPlugin) Name() string { return "policy" }
 // Register claims the policy seam.
 func (p PolicyPlugin) Register(r *Registry) error { return r.SetPolicy(p.Policy) }
 
-// PolicyAllowList creates a PolicyPlugin permitting exactly the named tools.
-func PolicyAllowList(names ...string) PolicyPlugin {
-	return PolicyPlugin{Policy: NewAllowList(names...)}
-}
-
-// PolicyDenyAll creates a PolicyPlugin denying everything.
-func PolicyDenyAll() PolicyPlugin {
-	return PolicyPlugin{Policy: DenyAll{}}
-}
-
 // ToolsPlugin contributes tools to a Registry.
 type ToolsPlugin struct {
 	Label string
@@ -166,9 +132,6 @@ func (p ToolsPlugin) Name() string {
 
 // Register adds the tools.
 func (p ToolsPlugin) Register(r *Registry) error { return r.AddTools(p.Tools...) }
-
-// ToolsOf builds a ToolsPlugin from a list of tools.
-func ToolsOf(list ...Tool) ToolsPlugin { return ToolsPlugin{Tools: list} }
 
 // ToolsFromSet builds a ToolsPlugin from an existing ToolSet.
 func ToolsFromSet(ts *ToolSet) ToolsPlugin {
@@ -199,60 +162,20 @@ func (p HooksPlugin) Register(r *Registry) error {
 	return nil
 }
 
-// HooksOf builds a HooksPlugin at PriorityDefault.
-func HooksOf(h Hooks) HooksPlugin { return HooksPlugin{Hooks: h} }
-
-// BudgetPlugin installs the per-turn spend ceiling and step gate into a Registry.
+// BudgetPlugin installs the per-turn spend ceiling into a Registry.
 type BudgetPlugin struct {
 	Gate func(ctx context.Context, u Usage) bool
-	Step func(ctx context.Context, turn int) error
 }
 
 // Name identifies the plugin.
 func (BudgetPlugin) Name() string { return "budget" }
 
-// Register claims the budget and step gates.
+// Register claims the budget gate.
 func (p BudgetPlugin) Register(r *Registry) error {
 	if p.Gate != nil {
-		if err := r.SetBudgetGate(p.Gate); err != nil {
-			return err
-		}
-	}
-	if p.Step != nil {
-		return r.SetStepGate(p.Step)
+		return r.SetBudgetGate(p.Gate)
 	}
 	return nil
-}
-
-// SessionPlugin installs durable session logging into a Registry.
-type SessionPlugin struct {
-	Store             SessionStore
-	ID                string
-	Resume            bool
-	SeedDisabledTools []string
-	ProviderState     *ProviderSession
-	ProviderSessionID string
-}
-
-// Name identifies the plugin.
-func (SessionPlugin) Name() string { return "session" }
-
-// Register claims the session seam.
-func (p SessionPlugin) Register(r *Registry) error {
-	if p.ProviderState != nil {
-		if err := r.SetProviderSession(p.ProviderState, p.ProviderSessionID); err != nil {
-			return err
-		}
-	}
-	if len(p.SeedDisabledTools) > 0 {
-		if err := r.SetSeedDisabledTools(p.SeedDisabledTools); err != nil {
-			return err
-		}
-	}
-	if p.Store == nil || p.ID == "" {
-		return nil
-	}
-	return r.SetSession(p.Store, p.ID, p.Resume)
 }
 
 // CompactionPlugin installs context compaction settings and the standalone
@@ -280,30 +203,18 @@ func (p CompactionPlugin) Register(r *Registry) error {
 	return nil
 }
 
-// SteeringPlugin installs mid-run steering queues into a Registry.
+// SteeringPlugin installs the mid-run steering queue into a Registry.
 type SteeringPlugin struct {
-	Steer           func(ctx context.Context) []Message
-	FollowUp        func(ctx context.Context) []Message
-	PrepareNextTurn func(ctx context.Context, state TurnState) TurnState
+	Steer func(ctx context.Context) []Message
 }
 
 // Name identifies the plugin.
 func (SteeringPlugin) Name() string { return "steering" }
 
-// Register claims the steering seams.
+// Register claims the steering seam.
 func (p SteeringPlugin) Register(r *Registry) error {
 	if p.Steer != nil {
-		if err := r.SetSteeringSource(p.Steer); err != nil {
-			return err
-		}
-	}
-	if p.FollowUp != nil {
-		if err := r.SetFollowUpSource(p.FollowUp); err != nil {
-			return err
-		}
-	}
-	if p.PrepareNextTurn != nil {
-		return r.SetPrepareNextTurn(p.PrepareNextTurn)
+		return r.SetSteeringSource(p.Steer)
 	}
 	return nil
 }

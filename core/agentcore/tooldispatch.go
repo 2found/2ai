@@ -2,8 +2,6 @@ package agentcore
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,10 +60,6 @@ type ToolTrace struct {
 	Error      string `json:"error,omitempty"`
 	ResultMeta string `json:"result_meta,omitempty"`
 	LatencyMS  int64  `json:"latency_ms,omitempty"` // wall-clock of the tool execution (0 when not executed)
-	// IdempotencyKey is the framework-derived dedupe key handed to the tool
-	// (empty on runs without a durable session). Persisting it lets an external
-	// side effect be correlated back to the exact logical call that caused it.
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
 	// SpillLocator is set when the result was too large for the context and its
 	// full text was saved to a spill artifact (feature/plugins/spill). It makes the complete
 	// output recoverable from the trace long after the run, not just by the model
@@ -112,16 +106,8 @@ type toolOutcome struct {
 	// are buffered and appended by the caller AFTER every result in the batch,
 	// so tool-call/result adjacency is never broken.
 	extra []Message
-	// parked marks a call that ended the run waiting on a human (ErrParked): no
-	// tool-result message is produced — the call stays dangling in the durable
-	// log behind an EntryQuestion until an EntryAnswer resolves it.
+	// parked marks a call that ended the run waiting on a human (ErrParked).
 	parked bool
-	// approval marks a park requested by a gate (Decision.Ask) rather than by
-	// the tool: the call did not run, and trace.Args holds the question.
-	approval bool
-	// A delegated question retains its own session/physical identity. It must
-	// not masquerade as a local ask with the spawn arguments as its question.
-	childQuestion *ChildQuestionError
 	// external marks a result of untrusted content (ExternalContentTool, or
 	// a tool that reported ToolOutput.External). A nested result keeps it
 	// unframed and passes the mark to the calling code.
@@ -166,19 +152,7 @@ func (a *Agent) runToolCall(ctx context.Context, exts *extensionSet, exempt map[
 	// SelfGated tool (read_spill, ask, session_query) only returns what this
 	// run produced or what the user typed.
 	if !gateExemptTools[call.Name] && !exempt[call.Name] {
-		d, decided := a.gate(ctx, gated)
-		if d.Arguments != "" {
-			if err := tools.validateToolArgs(call.Name, decided.Arguments, tool.Schema().Parameters); err != nil {
-				trace.Reason = "a gate rewrote the arguments into an invalid call: " + err.Error()
-				return toolOutcome{trace: trace, message: toolResult(call, "blocked: "+trace.Reason)}
-			}
-			args, gated = decided.Arguments, decided
-			trace.Args = args
-		}
-		switch {
-		case d.Ask:
-			return approvalOutcome(trace, d.Reason)
-		case !d.Allow:
+		if d := a.gate(ctx, gated); !d.Allow {
 			trace.Reason = d.Reason
 			return toolOutcome{trace: trace, message: toolResult(call, "blocked: "+d.Reason)}
 		}
@@ -205,17 +179,8 @@ func (a *Agent) runToolCall(ctx context.Context, exts *extensionSet, exempt map[
 	if emitUpdate != nil {
 		emit = func(partial string) { emitUpdate(gated, redactSecrets(redact, partial)) }
 	}
-	// Hand the tool its crash-stable idempotency key: (sessionID, call ID) is
-	// replayed verbatim by RecoverSession, so a re-run after a crash presents
-	// the same key and the external system can dedupe the effect.
-	identity := call.ID
-	if scope := toolInvocationScope(ctx); scope != "" {
-		identity = scope + "/" + call.ID
-	}
-	ikey := toolIdempotencyKey(a.sessionID, identity)
-	trace.IdempotencyKey = ikey
 	execStart := time.Now()
-	toolCtx := withToolCallID(withIdempotencyKey(ctx, ikey), call.ID)
+	toolCtx := withToolCallID(ctx, call.ID)
 	if _, ok := ToolInvokerFrom(toolCtx); !ok {
 		if budget := toolExecutionBudgetFrom(toolCtx); budget != nil {
 			toolCtx = withToolInvoker(toolCtx, &nestedToolInvoker{
@@ -226,18 +191,13 @@ func (a *Agent) runToolCall(ctx context.Context, exts *extensionSet, exempt map[
 	}
 	toolCtx = withDelegatingPolicy(withToolStack(withNestedToolCall(toolCtx, false), call.Name), a.policy)
 	richOut, runErr := callTool(toolCtx, tool, runArgs, emit)
-	var childQuestion *ChildQuestionError
-	if errors.As(runErr, &childQuestion) {
-		childQuestion = copyChildQuestion(childQuestion)
-	}
 	if redact != nil {
 		richOut, runErr = redactOutput(redact, richOut, runErr)
 	}
 	out := richOut.Content
-	// A parked call ends the run here: no interceptors, no after hooks, no
-	// result message — the caller records the EntryQuestion and stops. The
-	// validated args ride the trace so the question lands in the log exactly as
-	// the model will see it re-asked on a re-park.
+	// A parked call ends the run here: no interceptors, no after hooks. The
+	// validated args ride the trace, so the host renders the question exactly
+	// as the model asked it.
 	if errors.Is(runErr, ErrParked) {
 		trace.Allowed = true
 		trace.ResultMeta = "parked"
@@ -324,8 +284,7 @@ func (a *Agent) runToolCall(ctx context.Context, exts *extensionSet, exempt map[
 	message.ResultRef = resultRef
 	return toolOutcome{
 		trace: trace, message: message, terminate: term, executed: true, extra: extra, external: external,
-		invocations:   append([]ToolInvocation(nil), richOut.Invocations...),
-		childQuestion: childQuestion,
+		invocations: append([]ToolInvocation(nil), richOut.Invocations...),
 	}
 }
 
@@ -407,9 +366,6 @@ func (i *nestedToolInvoker) InvokeTool(ctx context.Context, name, args string) (
 		AdditionalContexts: append([]Message(nil), outcome.extra...),
 		Terminate:          outcome.terminate,
 		External:           outcome.external,
-	}
-	if outcome.approval {
-		return result, fmt.Errorf("tool %q needs human approval, which a nested invocation cannot collect; call it directly", name)
 	}
 	if outcome.parked {
 		return result, fmt.Errorf("tool %q cannot park for human input through a nested invocation; call it directly", name)
@@ -641,19 +597,6 @@ func formatEnum(enum []any) string {
 	return strings.Join(parts, ", ")
 }
 
-// Idempotency keys give tools with external side effects (payments, emails,
-// webhooks, row inserts) a dedupe handle that survives a crash-resume. The
-// framework derives the key from (sessionID, toolCallID): both are already in
-// the durable log, and RecoverSession replays a dangling retry-safe call with
-// its original ToolCall.ID, so the SAME logical call always resolves to the
-// SAME key — a re-run after a crash presents the identical key to the external
-// system, which can then drop the duplicate. Runs without a durable session get
-// no key: there is no replay without a log, and a key that isn't stable across
-// process restarts would only invite tools to trust it.
-
-// idempotencyKeyCtx is the context key carrying the current invocation's key.
-type idempotencyKeyCtx struct{}
-
 // toolInvocationScopeKey lets a native host distinguish provider call IDs that
 // are reused in separate invocations. Nested calls inherit the same scope.
 type toolInvocationScopeKey struct{}
@@ -678,39 +621,7 @@ func ToolInvocationScope(ctx context.Context) (string, bool) {
 	return id, id != ""
 }
 
-// toolIdempotencyKey derives the stable key for one tool invocation. Hashing
-// keeps the key fixed-length and opaque (session IDs may embed user-visible
-// naming), sized for external APIs' idempotency-key fields.
-func toolIdempotencyKey(sessionID, callID string) string {
-	if sessionID == "" || callID == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(sessionID + "\x00" + callID))
-	return "ik_" + hex.EncodeToString(sum[:16])
-}
-
-// withIdempotencyKey stamps the invocation key onto the context handed to the
-// tool. A key of "" leaves the context unchanged.
-func withIdempotencyKey(ctx context.Context, key string) context.Context {
-	if key == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, idempotencyKeyCtx{}, key)
-}
-
-// IdempotencyKey returns the framework-generated idempotency key for the
-// current tool invocation, for use inside Tool.Run. ok is false on a run
-// without a durable session — a tool performing a non-idempotent external
-// effect should treat that as "no crash-retry protection", not an error.
-func IdempotencyKey(ctx context.Context) (key string, ok bool) {
-	key, ok = ctx.Value(idempotencyKeyCtx{}).(string)
-	return key, ok && key != ""
-}
-
-// toolCallIDCtx carries the provider-assigned ID of the current tool call. The
-// spawn tool derives the child's deterministic session ID from it, so a
-// replayed spawn call reattaches to the same child session (deterministic
-// child-session IDs).
+// toolCallIDCtx carries the provider-assigned ID of the current tool call.
 type toolCallIDCtx struct{}
 
 // withToolCallID stamps the current tool call's ID onto the context handed to
@@ -731,65 +642,17 @@ func ToolCallID(ctx context.Context) (id string, ok bool) {
 
 // gate decides whether one validated call may run. The policy chain (this
 // agent's policy, then every delegating ancestor's) answers first, then the
-// before-hooks in priority order. Every gate fails closed. When a hook rewrites
-// the arguments, the policy chain judges the rewritten call again, so no hook
-// can carry a call past a policy that would refuse the call that actually runs.
-func (a *Agent) gate(ctx context.Context, call ToolCall) (Decision, ToolCall) {
+// before-hooks in priority order. Every gate fails closed.
+func (a *Agent) gate(ctx context.Context, call ToolCall) Decision {
 	chain := a.effectivePolicy(ctx)
 	policies := make([]BeforeToolCall, len(chain))
 	for i, p := range chain {
 		policies[i] = p.Allow
 	}
-	d, call := a.hooks.decide(ctx, "policy", policies, Allowed(), call)
-	if d.refused() || len(a.hooks.Before) == 0 {
-		return d, call
+	if d := a.hooks.decide(ctx, "policy", policies, call); !d.Allow {
+		return d
 	}
-	judged := call.Arguments
-	d, call = a.hooks.decide(ctx, "before_tool_call", a.hooks.Before, d, call)
-	if d.refused() || call.Arguments == judged {
-		return d, call
-	}
-	again, final := a.hooks.decide(ctx, "policy", policies, Allowed(), call)
-	if again.refused() {
-		return again, final
-	}
-	if final.Arguments != call.Arguments {
-		return Blocked("a permission policy rewrote arguments a before-hook had already rewritten"), call
-	}
-	d, call = mergeDecision(d, again, call)
-	return d, call
-}
-
-// ApprovalRequest is what a run parked by Decision.Ask is waiting on. The
-// parked question is {"question", "options", "approval": ApprovalRequest}, so a
-// plain-text host renders it like any ask and a structured host records the
-// grant for exactly this tool and these arguments (still in placeholder form).
-type ApprovalRequest struct {
-	Tool      string          `json:"tool"`
-	Arguments json.RawMessage `json:"arguments"`
-	Reason    string          `json:"reason,omitempty"`
-}
-
-// approvalOutcome parks the run on a human approval of the gated call. The call
-// did not run; the trace records the question in place of the arguments.
-func approvalOutcome(trace ToolTrace, reason string) toolOutcome {
-	args := json.RawMessage(trace.Args)
-	if !json.Valid(args) {
-		args, _ = json.Marshal(trace.Args)
-	}
-	text := "Approve running " + trace.Tool + "?"
-	if reason != "" {
-		text += " " + reason
-	}
-	question, _ := json.Marshal(map[string]any{
-		"question": text,
-		"options":  []map[string]string{{"label": "Approve"}, {"label": "Deny"}},
-		"approval": ApprovalRequest{Tool: trace.Tool, Arguments: args, Reason: reason},
-	})
-	trace.Args = string(question)
-	trace.Reason = reason
-	trace.ResultMeta = "awaiting approval"
-	return toolOutcome{trace: trace, parked: true, approval: true}
+	return a.hooks.decide(ctx, "before_tool_call", a.hooks.Before, call)
 }
 
 func redactSecrets(redact *strings.Replacer, s string) string {

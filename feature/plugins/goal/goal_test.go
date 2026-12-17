@@ -325,16 +325,16 @@ func (s recordingStopper) TurnStopping(_ context.Context, info agentcore.StopInf
 
 // gated installs the goal gate for a config that declares a goal. agentcore's
 // Config records the condition durably; ENFORCING it is this plugin's job, so a
-// composition asks for both. preset.New wires the pair automatically.
+// composition asks for both. preset.Plugins wires the pair automatically.
 func gated(cfg agentcore.Config) agentcore.Config {
 	// PREPENDED, because stop interceptors are consulted in registration order
 	// and the first to re-open the run wins: the gate must see the answer before
-	// any verify-on-stop extension does. preset.New encodes the same ordering.
+	// any verify-on-stop extension does. preset.Plugins encodes the same ordering.
 	//
 	// Installed even when cfg.Goal is empty — a resumed run recovers its goal
 	// from its native checkpoint, and an extension that was never registered cannot
 	// enforce it.
-	cfg.Extensions = append([]agentcore.ExtensionFactory{goal.Until(cfg.Goal)}, cfg.Extensions...)
+	cfg.Extensions = append([]agentcore.ExtensionFactory{goal.Plugin{Goal: cfg.Goal}}, cfg.Extensions...)
 	return cfg
 }
 

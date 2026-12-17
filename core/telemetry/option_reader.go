@@ -30,16 +30,6 @@ func (s *Span) StartSpanFrom(read func() SpanOptions, callback func(*Span) error
 	return s.context.StartSpanFrom(read, callback)
 }
 
-// StartSpanFrom preserves the typed callback value and error, as StartSpan does.
-func StartSpanFrom[T any](c Context, read func() SpanOptions, callback func(*Span) (T, error)) (value T, err error) {
-	err = c.StartSpanFrom(read, func(span *Span) error {
-		var callbackErr error
-		value, callbackErr = callback(span)
-		return callbackErr
-	})
-	return value, err
-}
-
 func readSpanOptions(read func() SpanOptions) (options SpanOptions, ok bool) {
 	defer func() { _ = recover() }()
 	return read(), true

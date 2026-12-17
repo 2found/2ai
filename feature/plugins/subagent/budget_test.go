@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/2found/2ai/core/ai"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/2found/2ai/core/ai"
 
 	"github.com/2found/2ai/core/agentcore"
 	"github.com/2found/2ai/feature/plugins/subagent"

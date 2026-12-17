@@ -100,11 +100,6 @@ func jsNumberString(value float64) string {
 	return string(raw)
 }
 
-func jsArrayIndex(key string) (uint64, bool) {
-	n, err := strconv.ParseUint(key, 10, 32)
-	return n, err == nil && n < 4294967295 && strconv.FormatUint(n, 10) == key
-}
-
 // Rebuild container identity in source property order without a JSON round trip.
 // Scalar values keep their binary64 bits and WTF-8 strings throughout validation.
 func orderedArgumentValue(value, template any) any {
@@ -159,22 +154,6 @@ func cloneArgument(value any) any {
 	default:
 		return value
 	}
-}
-
-func marshalArguments(value any, source json.RawMessage) ([]byte, error) {
-	var template any
-	if len(source) != 0 {
-		var err error
-		template, err = jsonjs.DecodeValue(source)
-		if err != nil {
-			return nil, err
-		}
-	}
-	raw, err := jsonjs.MarshalValue(orderedArgumentValue(value, template))
-	if err != nil {
-		return nil, err
-	}
-	return jsonjs.StringifyJSON(raw)
 }
 
 func marshalJSScalar(value any) ([]byte, error) {

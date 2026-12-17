@@ -38,7 +38,6 @@ Additional guidance follows the actual surface:
   history and permissions; descriptions are selection hints, never grants.
 - **Async enabled, ephemeral run:** a job receipt is not completion; collect or
   cancel it with the run's job controls before reporting success.
-- **Durable run:** neither the async parameter nor its instructions are offered.
 - **Permission denied or depth cap:** the tool and all its guidance disappear
   through the existing policy/depth advertisement path.
 
@@ -64,19 +63,11 @@ parent receives the validated JSON; if the retry also fails it receives the
 raw answer suffixed with `[validation failed: …]`, so a bad shape is visible
 rather than silent.
 
-An ephemeral correction resumes the child's native checkpoint with a new
-validation-error message. For durable execution, the host runs the correction
-at `<childSession>/retry`, seeded from the original native checkpoint. A
-completed original child remains immutable. The deterministic id keeps the spawn replay-safe — a re-issued spawn
-reattaches to whichever child log completed. A delegate has no transcript to
-re-open (`Delegate.Run` is an opaque closure), so its retry is a single
-re-invocation carrying the error and the rejected answer in the task.
-
-For native durable runs, a human question from either the original child or
-its corrective retry parks the parent. Answering the parent forwards to the
-child's recorded question. Resume reattaches the same child and re-applies
-schema validation and output limits before delivering its answer. Additional
-questions keep the same delegation and receive distinct workflow IDs.
+A self-fork correction resumes the child's native checkpoint with a new
+validation-error message; the original child's answer is not re-run. A delegate
+has no transcript to re-open (`Delegate.Run` is an opaque closure), so its
+retry is a single re-invocation carrying the error and the rejected answer in
+the task.
 
 #### Token effect
 
@@ -115,22 +106,14 @@ and work around.
   only **narrow**: the child inherits every capability-bearing field verbatim —
   provider, ladder, tools, policy (including the installed permission gate),
   memory, definition, limits, env, compaction, retry, caching, extensions — and
-  drops the run-control seams (durable session by default, steering, follow-up,
-  step gate, `PrepareNextTurn`). A child is one bounded task, not a
+  drops the run-control seams (steering). A child is one bounded task, not a
   conversation.
 - Depth rides the **context**, not a field, so an A → B → A cycle is bounded by
   the same `MaxDepth` as a straight chain, even when the two agents are composed
   with different plugin sets.
-- A durable parent gives the child a durable session at
-  `parentSession + "/" + invocationKey`. The key identifies the recorded
-  physical invocation, even when the provider repeats a tool-call ID. With a
-  native session host installed, self-delegation is retry-safe: a replayed spawn **reattaches** —
-  a completed child returns its recorded answer without re-running (no duplicate
-  spend or side effects), an interrupted one resumes from its own log.
-- A **delegate**-routed spawn is not retry-safe. `Delegate.Run` is an opaque
-  closure under the target agent's identity with no reattach wiring, so
-  replaying it would re-run the teammate's entire task; those calls are left
-  dangling for the model to decide.
+- A spawn is not replayed. Neither a self-fork nor a **delegate** (an opaque
+  closure under the target agent's identity) is re-run on its own; an
+  interrupted spawn is left for the model to decide.
 - Child usage — including a **failed** child's — is folded into the parent via
   `AddChildUsage`, so the parent's budget gate accounts for what its children
   spent.
@@ -148,17 +131,11 @@ and work around.
 
 ## When a fan-out is interrupted
 
-The native session host owns child journals and recovery. Completed children
-reattach without new model calls or usage; interrupted children resume only
-from recorded native state and settled tool receipts. Missing or ambiguous
-completion receipts fail closed instead of repeating effects or treating a
-partial answer as completion. Cancellation reaches all in-flight children.
-
-`internal/runtime/pi_children_integration_test.go` exercises native isolation,
-reattachment, interrupted-child recovery, corrective retry reattachment,
-cancellation, parallel sessions and parked questions. Plugin tests separately
-verify the fork callback receives the inherited agent, invocation identity and
-original native checkpoint.
+Cancellation reaches all in-flight children, and each cancelled child fails its
+spawn (above). The parent's native checkpoint records which spawns answered;
+the next run decides what to redo. Plugin tests verify the fork callback
+receives the inherited agent and, for a correction, the original native
+checkpoint.
 
 ## Known limitations and deferred work
 
@@ -167,8 +144,7 @@ original native checkpoint.
   child to hand back an artifact reference instead of prose.
 - **No per-child budget.** `MaxPerRun` counts spawns, not tokens or cost; one
   expensive child can consume the whole run's budget.
-- **A synchronous child cannot be steered.** No steering queue, no step gate —
-  once started it runs to completion or cancellation. An async self-fork can
+- **A synchronous child cannot be steered.** Once started it runs to completion or cancellation. An async self-fork can
   receive op `send` messages (the `job` tool) when `jobs.Plugin{AllowSend: true}` is set (see
   below); a named delegate cannot.
 - **An async child cannot outlive its run.** Its token usage is folded into the
@@ -210,20 +186,9 @@ their own cancellation, serialization and end-of-run fence.
 `Plugin.RunFork` is an optional consumer hook for self-delegation. The plugin
 still creates the child with `Agent.Fork`, applies its depth and spawn limits,
 validates output, and folds usage into the parent. Without the hook, ephemeral
-children use `RunNative` directly. Durable children require the hook and a
-recorded invocation key; there is no legacy driver or provider-call-ID fallback.
+children use `RunNative` directly.
 
-The hook receives `ForkRequest` with the durable child session ID, prompt,
-recall task, and (for a corrective attempt) the previous `RunResult`. Native
-adapters must seed retries from `Previous.NativeState`, never from the display
-projection in `Previous.Messages`. The adapter owns native persistence,
-completion verification, reattachment, and cancellation. A completed reattach
-must report zero new usage. Native self-forks derive session IDs from the
-persisted invocation key so reused provider call IDs remain distinct.
-
-The native adapter distinguishes a parked child from a completed child. Its
-structured error identifies the durable child question, and reattaching while
-that question is pending performs no model work. Answering the child session
-allows that same fork request to resume. The parent plugin still returns this
-as a delegation error; forwarding the question and answer through the parent's
-human-input workflow requires consumer integration.
+The hook receives `ForkRequest` with the prompt, recall task, and (for a
+corrective attempt) the previous `RunResult`. Adapters must seed retries from
+`Previous.NativeState`, never from the display projection in
+`Previous.Messages`. The adapter owns admission, progress and cancellation.

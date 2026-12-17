@@ -13,93 +13,6 @@ import (
 // bigText returns a string of n bytes so token estimates cross thresholds.
 func bigText(n int) string { return strings.Repeat("x", n) }
 
-// TestLegacyCompactionEntryReplaysFully pins backward compatibility: a log
-// written before the retained transcript existed has no Retained on its
-// completion entries, and must still reduce to its full history rather than
-// truncating to nothing. Old sessions stay resumable.
-func TestLegacyCompactionEntryReplaysFully(t *testing.T) {
-	log := []SessionEntry{
-		{Kind: EntryMessage, Message: &Message{Role: RoleUser, Content: "task"}},
-		{Kind: EntryMessage, Message: &Message{Role: RoleAssistant, Content: "old work"}},
-		{Kind: EntryCompaction},              // start
-		{Kind: EntryCompaction, Final: true}, // completion, no Retained (legacy)
-		{Kind: EntryMessage, Message: &Message{Role: RoleAssistant, Content: "new work"}},
-	}
-	rs := ReduceSession(log)
-	want := []string{"task", "old work", "new work"}
-	if len(rs.Messages) != len(want) {
-		t.Fatalf("legacy log reduced to %d messages, want %d: %+v", len(rs.Messages), len(want), rs.Messages)
-	}
-	for i, w := range want {
-		if rs.Messages[i].Content != w {
-			t.Fatalf("message[%d] = %q, want %q", i, rs.Messages[i].Content, w)
-		}
-	}
-	if rs.PendingCompaction {
-		t.Fatal("a closed bracket must not leave PendingCompaction set")
-	}
-}
-
-// TestCheckpointResetsThenAccumulates verifies the fold's shape directly: the
-// most recent checkpoint replaces history, and entries appended after it chain
-// onto that — including a later compaction, which resets again.
-func TestCheckpointResetsThenAccumulates(t *testing.T) {
-	log := []SessionEntry{
-		{Kind: EntryMessage, Message: &Message{Role: RoleUser, Content: "discarded by checkpoint 1"}},
-		{Kind: EntryCompaction},
-		{Kind: EntryCompaction, Final: true, Retained: []Message{
-			{Role: RoleSystem, Content: "summary 1"},
-			{Role: RoleAssistant, Content: "tail 1"},
-		}},
-		{Kind: EntryMessage, Message: &Message{Role: RoleAssistant, Content: "after checkpoint 1"}},
-		{Kind: EntryCompaction},
-		{Kind: EntryCompaction, Final: true, Retained: []Message{
-			{Role: RoleSystem, Content: "summary 2"},
-			{Role: RoleAssistant, Content: "tail 2"},
-		}},
-		{Kind: EntryMessage, Message: &Message{Role: RoleAssistant, Content: "after checkpoint 2"}},
-	}
-	rs := ReduceSession(log)
-	want := []string{"summary 2", "tail 2", "after checkpoint 2"}
-	if len(rs.Messages) != len(want) {
-		t.Fatalf("reduced to %d messages, want %d: %+v", len(rs.Messages), len(want), rs.Messages)
-	}
-	for i, w := range want {
-		if rs.Messages[i].Content != w {
-			t.Fatalf("message[%d] = %q, want %q", i, rs.Messages[i].Content, w)
-		}
-	}
-}
-
-// TestPendingCompactionAfterCheckpointStillReruns covers the crash-mid-compaction
-// case on top of an existing checkpoint: the unfinished start must still ask
-// recovery to re-run compaction, and the history it hands over must be the last
-// checkpoint plus the work done since — not the whole log.
-func TestPendingCompactionAfterCheckpointStillReruns(t *testing.T) {
-	log := []SessionEntry{
-		{Kind: EntryMessage, Message: &Message{Role: RoleUser, Content: "discarded"}},
-		{Kind: EntryCompaction},
-		{Kind: EntryCompaction, Final: true, Retained: []Message{
-			{Role: RoleSystem, Content: "summary"},
-		}},
-		{Kind: EntryMessage, Message: &Message{Role: RoleAssistant, Content: "since"}},
-		{Kind: EntryCompaction}, // crash here: started, never completed
-	}
-	rs := ReduceSession(log)
-	if !rs.PendingCompaction {
-		t.Fatal("an unfinished compaction must reduce to PendingCompaction")
-	}
-	want := []string{"summary", "since"}
-	if len(rs.Messages) != len(want) {
-		t.Fatalf("reduced to %d messages, want %d: %+v", len(rs.Messages), len(want), rs.Messages)
-	}
-	for i, w := range want {
-		if rs.Messages[i].Content != w {
-			t.Fatalf("message[%d] = %q, want %q", i, rs.Messages[i].Content, w)
-		}
-	}
-}
-
 // The keep-recent window is clamped to half the budget: a consumer who sets
 // Limits.MaxContextTokens below KeepRecentTokens (default 20k) would otherwise
 // leave nothing old enough to summarize, and compaction would run every turn
@@ -338,25 +251,6 @@ func (bulkTool) Schema() ToolSchema {
 }
 func (b bulkTool) Run(context.Context, string) (string, error) {
 	return strings.Repeat("x", b.size), nil
-}
-
-// A composition that says nothing about compaction still compacts and clears
-// tool results, with the run's own models summarizing.
-func TestDefaultCompactionIsDescribed(t *testing.T) {
-	agent, err := New(Config{
-		NativeProvider: scriptedNativeProvider(AssistantText("ok")),
-		Model:          "test",
-		Policy:         DenyAll{},
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	desc := agent.Describe()
-	for _, want := range []string{"keep_recent=20000", "clear_tool_results=on", "shared_cache=true"} {
-		if !strings.Contains(desc, want) {
-			t.Fatalf("Describe lacks %q:\n%s", want, desc)
-		}
-	}
 }
 
 // A skill read before a summary is reattached after it, newest reading first

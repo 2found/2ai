@@ -37,7 +37,7 @@ func (t *EditFileTool) Schema() agentcore.ToolSchema {
 		Name:   ToolEditFile,
 		Strict: agentcore.ToolStrictEnabled,
 		Description: "Replace an exact string in a UTF-8 text file inside the agent workspace. " +
-			"Pass expected_hash from the latest read, write, edit, or edit_lines result; the edit " +
+			"Pass expected_hash from the latest read, write, or edit result; the edit " +
 			"is refused if the file changed since that snapshot. " +
 			"old_string must appear exactly once unless replace_all is true; otherwise the edit is " +
 			"refused as ambiguous. If no exact match exists, a fuzzy pass retries tolerating smart " +
@@ -48,7 +48,7 @@ func (t *EditFileTool) Schema() agentcore.ToolSchema {
 			"type": "object",
 			"properties": map[string]any{
 				"path":          map[string]any{"type": "string", "description": "Workspace-relative file path."},
-				"expected_hash": map[string]any{"type": "string", "description": "content_hash from the latest read, write, edit, or edit_lines result for this path."},
+				"expected_hash": map[string]any{"type": "string", "description": "content_hash from the latest read, write, or edit result for this path."},
 				"old_string":    map[string]any{"type": "string", "description": "Exact text to replace. Include enough surrounding context to be unique."},
 				"new_string":    map[string]any{"type": "string", "description": "Replacement text. Must differ from old_string."},
 				"replace_all": map[string]any{

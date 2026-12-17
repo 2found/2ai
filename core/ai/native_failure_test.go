@@ -25,7 +25,7 @@ func TestNativeFailureHTTPMetadataKeepsWireUnchanged(t *testing.T) {
 	}{
 		{"openai", "openai-completions", StreamOpenAICompletions},
 		{"openai", "openai-responses", StreamOpenAIResponses},
-		{"anthropic", "anthropic-messages", StreamAnthropic},
+		{"anthropic", "anthropic-messages", testStreamAnthropic},
 		{"azure-openai-responses", "azure-openai-responses", StreamAzureResponses},
 		{"radius", "pi-messages", func(ctx context.Context, raw json.RawMessage, transcript TranscriptContext, options OpenAICompletionsStreamOptions) *AssistantMessageEventStream {
 			settings := PiMessagesStreamOptions{Values: catalogDecode(t, options.Options).(*Object), Now: func() float64 { return float64(options.Now()) }}
@@ -101,9 +101,9 @@ func TestNativeFailureTypedProviderBoundaries(t *testing.T) {
 		typed    bool
 	}{
 		{"codex", &codexHTTPError{Status: 429, Headers: http.Header{"Retry-After": []string{"7"}}, Message: "quota"}, false, 429, true},
-		{"anthropic-client", &AnthropicClientError{Status: 503, Headers: http.Header{"Retry-After": []string{"7"}}, Message: "busy"}, false, 503, true},
+		{"pi-messages", &PiMessagesResponseError{Status: 503, Headers: http.Header{"Retry-After": []string{"7"}}, Message: "busy"}, false, 503, true},
 		{"callback-codex", &codexHTTPError{Status: 503, Message: "callback"}, true, 0, false},
-		{"callback-anthropic", &AnthropicClientError{Status: 503, Message: "callback"}, true, 0, false},
+		{"callback-pi-messages", &PiMessagesResponseError{Status: 503, Message: "callback"}, true, 0, false},
 		{"foreign-provider-error", &protocol.ProviderError{Status: 503, Message: "injected"}, false, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -214,6 +214,10 @@ type Turn struct {
 	NewMessages *MessageList
 }
 
+// TurnRetry is the FinishTurn decision that sends a failed turn's request
+// again instead of ending the loop.
+const TurnRetry = "retry"
+
 type TurnUpdate struct {
 	Context *Context
 	// Messages stays live until the loop spreads prepared and pending messages.
@@ -252,8 +256,10 @@ type Config struct {
 	ConvertToLLM     func(*MessageList) (*MessageList, error)
 	TransformContext func(context.Context, *MessageList) (*MessageList, error)
 	GetAPIKey        func(string) (string, error)
-	FinishTurn       func(context.Context, *Turn) (string, error)
-	PrepareRequest   func(context.Context, Request) (*TurnUpdate, error)
+	// FinishTurn may answer "end", "continue", or for a turn whose request
+	// failed (stop reason error) TurnRetry: request the turn again.
+	FinishTurn     func(context.Context, *Turn) (string, error)
+	PrepareRequest func(context.Context, Request) (*TurnUpdate, error)
 	// AdmitRequest, when supplied by a Go host, owns prepare/transform/convert,
 	// credential acquisition and streaming. The nil path follows Pi unchanged.
 	// It must return the selected request before any of its events are consumed.
@@ -276,8 +282,8 @@ func (c Config) now() int64 {
 }
 
 type Event struct {
-	payloadYield          ai.PayloadYield
-	payloadAccess         func(func())
+	// locked marks an event delivered under its provider's payload lock.
+	locked                bool
 	Type                  string
 	Message               *ai.Message
 	Messages              *MessageList
@@ -289,54 +295,6 @@ type Event struct {
 	Result                *ToolResult
 	PartialResult         *ToolResult
 	IsError               bool
-}
-
-// Await yields a provider payload lock while a synchronous event sink waits,
-// then reacquires it before returning. Do not inspect live message fields in
-// work. Non-provider events call work directly. A provider event's Await is
-// scoped to its sink invocation and must not be retained for later use.
-func (e Event) Await(work func() error) error {
-	if e.payloadYield != nil {
-		return e.payloadYield(work)
-	}
-	return work()
-}
-
-// Synchronize protects access to a retained provider event's live payload.
-// Sinks already hold this lock; use this method only outside the sink callback.
-// Like Pi, retaining an event does not detach its nested messages or blocks.
-func (e Event) Synchronize(read func()) {
-	if e.payloadAccess != nil {
-		e.payloadAccess(read)
-		return
-	}
-	read()
-}
-
-// MarshalJSON emits exactly the fields belonging to each Pi event variant.
-func (e Event) MarshalJSON() ([]byte, error) {
-	value := map[string]any{"type": e.Type}
-	switch e.Type {
-	case "agent_end":
-		value["messages"] = messageListOrEmpty(e.Messages)
-	case "turn_end":
-		value["message"], value["toolResults"] = e.Message, messageListOrEmpty(e.ToolResults)
-	case "message_start", "message_end":
-		value["message"] = e.Message
-	case "message_update":
-		value["message"], value["assistantMessageEvent"] = e.Message, e.AssistantMessageEvent
-	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
-		value["toolCallId"], value["toolName"] = json.RawMessage(jsonjs.QuoteString(e.ToolCallID)), json.RawMessage(jsonjs.QuoteString(e.ToolName))
-		if e.Type == "tool_execution_end" {
-			value["result"], value["isError"] = e.Result, e.IsError
-		} else {
-			value["args"] = e.Args
-			if e.Type == "tool_execution_update" {
-				value["partialResult"] = e.PartialResult
-			}
-		}
-	}
-	return json.Marshal(value)
 }
 
 // EventSink is awaited. Parallel tools may enter it concurrently; a sink that

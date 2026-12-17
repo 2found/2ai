@@ -8,10 +8,9 @@ import (
 
 // BeforeToolCall fires after a tool's arguments are schema-validated, after the
 // permission policy has allowed the call, and before execution. It answers
-// like a Policy: refuse (the reason is fed back to the model), park the call
-// on a human approval, or allow it, optionally with rewritten arguments. A
-// hook that panics refuses the call. Consumers use it for PII redaction, cost
-// ceilings and approval gates.
+// like a Policy: refuse (the reason is fed back to the model) or allow. A hook
+// that panics refuses the call. Consumers use it for cost ceilings and host
+// rules a Policy does not express.
 type BeforeToolCall func(ctx context.Context, call ToolCall) Decision
 
 // AfterToolCall fires after a tool executes. It may annotate or rewrite the
@@ -61,9 +60,8 @@ type RunStart struct {
 // BeforeAgentStartHook shapes a run before its first provider request. Return the input with your edits: an empty System keeps
 // the assembled prompt, and nil Messages keep the seeds, so a hook that only
 // wants to append a reminder can return RunStart{Messages: append(...)} without
-// restating the prompt. Runs before the seed messages are persisted to the
-// durable log, so an injected message is part of the recorded conversation and
-// survives resume.
+// restating the prompt. Runs before the seed messages enter the checkpoint, so
+// an injected message is part of the conversation and survives resume.
 type BeforeAgentStartHook func(ctx context.Context, start RunStart) RunStart
 
 // TurnInfo describes one reasoning turn at its boundary. Usage is the run total accumulated so far, not this turn's slice.
@@ -229,19 +227,19 @@ func safe(fn func()) (err error) {
 // refusal. A gate that panics refuses the call whatever the error policy — a
 // broken gate must never let a call through — and the failure is reported
 // through OnError. source names the list for attribution.
-func (h Hooks) decide(ctx context.Context, source string, gates []BeforeToolCall, d Decision, call ToolCall) (Decision, ToolCall) {
+func (h Hooks) decide(ctx context.Context, source string, gates []BeforeToolCall, call ToolCall) Decision {
 	for i, gate := range gates {
 		var next Decision
 		if perr := safe(func() { next = gate(ctx, call) }); perr != nil {
 			name := fmt.Sprintf("%s[%d]", source, i)
 			h.report(name, perr)
-			return Blocked(name + " failed: " + perr.Error()), call
+			return Blocked(name + " failed: " + perr.Error())
 		}
-		if d, call = mergeDecision(d, next, call); d.refused() {
-			return d, call
+		if !next.Allow {
+			return refusal(next)
 		}
 	}
-	return d, call
+	return Allowed()
 }
 
 // runAfter threads the result through the after-hooks in order; terminate is

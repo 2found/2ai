@@ -9,13 +9,6 @@ type ToolCallSet struct {
 	values []string
 }
 
-func (s *ToolCallSet) Len() int {
-	if s == nil {
-		return 0
-	}
-	return len(s.values)
-}
-
 func (s *ToolCallSet) Has(id string) bool {
 	return s != nil && slices.Contains(s.values, id)
 }
@@ -28,10 +21,6 @@ func (s *ToolCallSet) Values() []string {
 	}
 	return values
 }
-
-// MarshalJSON matches JSON.stringify on Pi's Set. Transport adapters that need
-// an array of IDs must explicitly serialize Values instead.
-func (s *ToolCallSet) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
 
 func (s *ToolCallSet) with(id string) *ToolCallSet {
 	next := &ToolCallSet{values: s.Values()}

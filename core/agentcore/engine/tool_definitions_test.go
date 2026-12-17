@@ -34,6 +34,9 @@ func TestPiToolDefinitionReferences(t *testing.T) {
 		t.Fatal("unexpected tool definition oracle coverage")
 	}
 	for _, tc := range fixtures.Cases {
+		if strings.Contains(tc.Input.Mode, "_set_") {
+			continue // an agent's tools are fixed at construction
+		}
 		t.Run(tc.Input.Mode+"/"+tc.Input.Phase, func(t *testing.T) {
 			mode, phase := tc.Input.Mode, tc.Input.Phase
 			var mu sync.Mutex
@@ -114,16 +117,9 @@ func TestPiToolDefinitionReferences(t *testing.T) {
 				results = append(results, map[string]any{"toolCallId": outcome.ToolCall.ID, "content": outcome.Result.Content, "isError": outcome.IsError})
 			} else if strings.HasPrefix(mode, "agent_") {
 				config.ToolExecution = mode[strings.LastIndex(mode, "_")+1:]
-				initialTools := activeTools
-				if strings.Contains(mode, "_set_") {
-					initialTools = nil
-				}
-				agent, err := engine.NewAgent(engine.AgentOptions{InitialState: engine.InitialState{Tools: initialTools.Values(), Model: model}, AgentConfig: engine.AgentConfig{Config: config, StreamFn: stream}})
+				agent, err := engine.NewAgent(engine.AgentOptions{InitialState: engine.InitialState{Tools: activeTools.Values(), Model: model}, AgentConfig: engine.AgentConfig{Config: config, StreamFn: stream}})
 				if err != nil {
 					t.Fatal(err)
-				}
-				if strings.Contains(mode, "_set_") {
-					agent.SetToolList(activeTools)
 				}
 				agent.Subscribe(&engine.Listener{Handle: func(_ context.Context, event engine.Event) error { return emit(event) }})
 				if err := agent.Prompt(context.Background(), &ai.Message{Role: "user", Content: ai.TextContent("go")}); err != nil {

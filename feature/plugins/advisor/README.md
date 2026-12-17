@@ -108,8 +108,8 @@ bugs, it is finding something to say.
   advisor configured. The advisor is a second opinion, never a dependency.
 - The cap is enforced against `StopInfo.Attempt`, a count the **loop** keeps —
   so a reviewer that never runs out of objections is still bounded.
-- The injection is persisted to the durable log like a steer, so a resumed run
-  replays the conversation the model actually saw.
+- The injection is part of the native checkpoint like any message, so a resumed
+  run continues the conversation the model actually saw.
 - The plugin needs **no kernel change**: `StopInfo` carries the answer and the
   tool trace but not the history, so the extension implements `RunObserver` and
   keeps the last `PhaseRequest` snapshot — exactly the context the answer came

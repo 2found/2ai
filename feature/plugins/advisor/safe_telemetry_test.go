@@ -27,7 +27,7 @@ func TestNativeAdvisorSafeFailedFallbackAccountsOnce(t *testing.T) {
 		{Model: json.RawMessage(`{"id":"failed"}`), Stream: ai.ScriptedStream(ai.Message{Role: "assistant", StopReason: "error", Usage: usage(2)})},
 		{Model: json.RawMessage(`{"id":"reviewer"}`), Stream: ai.ScriptedStream(ai.Message{Role: "assistant", StopReason: "stop", Content: ai.BlockContent(ai.ContentBlock{Type: "text", Text: `{"notes":[]}`}), Usage: usage(11)})},
 	}}
-	a, err := agentcore.Build(agentcore.ConfigPlugin(agentcore.Config{Model: "test", NativeProvider: provider(ai.ScriptedStream(ai.Message{Role: "assistant", StopReason: "stop", Content: ai.BlockContent(ai.ContentBlock{Type: "text", Text: "primary answer"}), Usage: usage(3)}))}), advisor.Native(reviewer))
+	a, err := agentcore.Build(agentcore.ConfigPlugin(agentcore.Config{Model: "test", NativeProvider: provider(ai.ScriptedStream(ai.Message{Role: "assistant", StopReason: "stop", Content: ai.BlockContent(ai.ContentBlock{Type: "text", Text: "primary answer"}), Usage: usage(3)}))}), advisor.NativeWithOptions(reviewer, advisor.Plugin{}))
 	if err != nil {
 		t.Fatal(err)
 	}

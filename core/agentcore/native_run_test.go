@@ -289,7 +289,7 @@ func TestPublicNativeSubagentCorrectionUsesCheckpoint(t *testing.T) {
 	script := ai.ScriptedStream(
 		ai.Message{Role: "assistant", Model: "test", StopReason: "toolUse", Content: ai.BlockContent(ai.ContentBlock{Type: "toolCall", ID: "delegate", Name: subagent.ToolSpawnSubagent, Arguments: json.RawMessage(`{"task":"Return the answer","output_schema":{"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}}}`)})},
 		text("invalid answer"), text(`{"answer":"corrected"}`), text("finished"))
-	a, err := agentcore.New(agentcore.Config{NativeProvider: &ai.FallbackProvider{Candidates: []ai.FallbackCandidate{{Model: json.RawMessage(`{"id":"test"}`), Stream: script}}}, Model: "test", Policy: agentcore.NewAllowList(subagent.ToolSpawnSubagent), Extensions: []agentcore.ExtensionFactory{subagent.SelfOnly()}})
+	a, err := agentcore.New(agentcore.Config{NativeProvider: &ai.FallbackProvider{Candidates: []ai.FallbackCandidate{{Model: json.RawMessage(`{"id":"test"}`), Stream: script}}}, Model: "test", Policy: agentcore.NewAllowList(subagent.ToolSpawnSubagent), Extensions: []agentcore.ExtensionFactory{subagent.Plugin{}}})
 	if err != nil {
 		t.Fatal(err)
 	}

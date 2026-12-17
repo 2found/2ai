@@ -56,6 +56,9 @@ func TestPiTurnReferences(t *testing.T) {
 		t.Fatal("unexpected turn-reference oracle coverage")
 	}
 	for _, tc := range fixture.Cases {
+		if tc.Input.Mode == "continue" {
+			continue // Continue is not an engine entry point
+		}
 		input := tc.Input
 		t.Run(input.Mode+"/"+input.Stop+"/"+input.Subject+"/"+input.Phase+"/"+input.Action+"/adopt="+strconv.FormatBool(input.Adopt), func(t *testing.T) {
 			observations, edits := []map[string]any{}, []map[string]any{}
@@ -186,8 +189,6 @@ func TestPiTurnReferences(t *testing.T) {
 			switch input.Mode {
 			case "run":
 				result, err = engine.Run(context.Background(), engine.NewList([]*ai.Message{loopListUser(1)}...), engine.Context{Tools: engine.NewList(tools...)}, config, emit, stream)
-			case "continue":
-				result, err = engine.Continue(context.Background(), engine.Context{Messages: engine.NewList([]*ai.Message{loopListUser(1)}...), Tools: engine.NewList(tools...)}, config, emit, stream)
 			case "agent":
 				agent, err = engine.NewAgent(engine.AgentOptions{InitialState: engine.InitialState{Model: model, Tools: tools}, AgentConfig: engine.AgentConfig{Config: config, StreamFn: stream,
 					PrepareNextTurnWithContext: func(_ context.Context, turn *engine.Turn) (*engine.TurnUpdate, error) {

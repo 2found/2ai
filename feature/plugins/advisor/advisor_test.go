@@ -149,10 +149,10 @@ func TestANitRidingWithABlockerIsReportedAsDelivered(t *testing.T) {
 
 func TestSilentReviewerAcceptsTheFinish(t *testing.T) {
 	calls := 0
-	agent, faux := build(t, advisor.Of(func(context.Context, advisor.Review) ([]advisor.Note, error) {
+	agent, faux := build(t, advisor.Plugin{Reviewer: func(context.Context, advisor.Review) ([]advisor.Note, error) {
 		calls++
 		return nil, nil
-	}), nativeAnswer("answer"))
+	}}, nativeAnswer("answer"))
 
 	res, err := agent.Prompt(context.Background(), "go")
 	if err != nil {
@@ -167,9 +167,9 @@ func TestSilentReviewerAcceptsTheFinish(t *testing.T) {
 }
 
 func TestReviewerErrorAcceptsTheFinish(t *testing.T) {
-	agent, faux := build(t, advisor.Of(func(context.Context, advisor.Review) ([]advisor.Note, error) {
+	agent, faux := build(t, advisor.Plugin{Reviewer: func(context.Context, advisor.Review) ([]advisor.Note, error) {
 		return []advisor.Note{{Text: "ignored", Severity: advisor.SeverityBlocker}}, errors.New("provider down")
-	}), nativeAnswer("answer"))
+	}}, nativeAnswer("answer"))
 
 	res, err := agent.Prompt(context.Background(), "go")
 	if err != nil {
@@ -316,10 +316,10 @@ func TestBudgetWrapUpIsNotReviewed(t *testing.T) {
 		NativeProvider: provider(stream),
 		Model:          "test",
 		BudgetGate:     func(context.Context, agentcore.Usage) bool { return true },
-		Extensions: []agentcore.ExtensionFactory{advisor.Of(func(context.Context, advisor.Review) ([]advisor.Note, error) {
+		Extensions: []agentcore.ExtensionFactory{advisor.Plugin{Reviewer: func(context.Context, advisor.Review) ([]advisor.Note, error) {
 			consulted = true
 			return []advisor.Note{{Text: "reopen", Severity: advisor.SeverityBlocker}}, nil
-		})},
+		}}},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

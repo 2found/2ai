@@ -32,6 +32,9 @@ func TestPiTurnOptions(t *testing.T) {
 	models := map[string]json.RawMessage{"null": json.RawMessage(`null`), "replacement": json.RawMessage(`{"id":"new","api":"new","provider":"new"}`), "false": json.RawMessage(`false`), "zero": json.RawMessage(`0`), "empty_string": json.RawMessage(`""`)}
 	levels := map[string]string{"off": "off", "low": "low", "empty": ""}
 	for _, tc := range fixture.Cases {
+		if tc.Input.Mode != "loop" && tc.Input.Seed == "empty" {
+			continue // an agent's thinking level cannot be set empty
+		}
 		t.Run(tc.Input.Mode+"/"+tc.Input.Seed+"/"+tc.Input.Phase+"/"+tc.Input.ModelKind+"/"+tc.Input.Thinking, func(t *testing.T) {
 			input := tc.Input
 			requests, prepared, events := []any{}, []any{}, []json.RawMessage{}
@@ -96,12 +99,9 @@ func TestPiTurnOptions(t *testing.T) {
 				result, err = engine.Run(context.Background(), engine.NewList(loopListUser(1)), engine.Context{}, config, emit, stream)
 			} else {
 				var agent *engine.Agent
-				agent, err = engine.NewAgent(engine.AgentOptions{InitialState: engine.InitialState{Model: model, ThinkingLevel: levels[input.Seed]}, AgentConfig: engine.AgentConfig{Config: config, StreamFn: stream, PrepareNextTurn: func(context.Context) (*engine.TurnUpdate, error) { return config.PrepareNextTurn(nil) }}})
+				agent, err = engine.NewAgent(engine.AgentOptions{InitialState: engine.InitialState{Model: model, ThinkingLevel: levels[input.Seed]}, AgentConfig: engine.AgentConfig{Config: config, StreamFn: stream, PrepareNextTurnWithContext: func(context.Context, *engine.Turn) (*engine.TurnUpdate, error) { return config.PrepareNextTurn(nil) }}})
 				if err != nil {
 					t.Fatal(err)
-				}
-				if input.Seed == "empty" {
-					agent.SetThinkingLevel("")
 				}
 				agent.Subscribe(&engine.Listener{Handle: func(_ context.Context, event engine.Event) error { return emit(event) }})
 				err = agent.Prompt(context.Background(), loopListUser(1))

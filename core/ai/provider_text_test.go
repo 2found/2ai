@@ -139,9 +139,9 @@ func checkProviderTextHTTP(t *testing.T, provider string, model json.RawMessage,
 	case "gemini":
 		stream = StreamOpenAICompletions(ctx, model, transcript, streamOptions)
 	case "codex":
-		stream = StreamCodexResponses(ctx, model, transcript, streamOptions)
+		stream = testStreamCodexResponses(ctx, model, transcript, streamOptions)
 	case "claude":
-		stream = StreamAnthropic(ctx, model, transcript, streamOptions)
+		stream = testStreamAnthropic(ctx, model, transcript, streamOptions)
 	}
 	result, err := stream.Result(ctx)
 	if err != nil {

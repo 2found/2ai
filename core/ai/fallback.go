@@ -94,6 +94,8 @@ func (p FallbackProvider) Run(ctx context.Context, out *AssistantMessageEventStr
 		}
 		if index < request.Probe {
 			attempts.policy = protocol.RetryPolicy{MaxAttempts: 1}
+		} else if index+1 == request.Candidates {
+			attempts.policy = p.Retry.ForLastRung()
 		}
 		if index < len(request.SafeLabels) {
 			attempts.safeLabels = request.SafeLabels[index]

@@ -17,11 +17,9 @@ const readSkillToolName = "read_skill"
 // body on demand. It is registered automatically by runLoop when the definition
 // carries skills, so a consumer never wires it by hand. It resolves an
 // advertised identifier (a skill's ID, or its Name when no ID is set) to the
-// body — returning a preloaded Body verbatim, or invoking the SkillLoader for
-// exactly that one skill.
+// body the host preloaded into the definition.
 type readSkillTool struct {
-	skills []Skill     // enabled skills, with any preloaded bodies
-	loader SkillLoader // optional deferred loader; nil means bodies must be preloaded
+	skills []Skill // enabled skills with their bodies
 }
 
 // newReadSkillTool builds the tool over the enabled skills of a definition.
@@ -32,7 +30,7 @@ func newReadSkillTool(def AgentDefinition) readSkillTool {
 			enabled = append(enabled, s)
 		}
 	}
-	return readSkillTool{skills: enabled, loader: def.SkillLoader}
+	return readSkillTool{skills: enabled}
 }
 
 func (t readSkillTool) Name() string { return readSkillToolName }
@@ -66,7 +64,7 @@ type readSkillArgs struct {
 	ID string `json:"id"`
 }
 
-func (t readSkillTool) Run(ctx context.Context, args string) (string, error) {
+func (t readSkillTool) Run(_ context.Context, args string) (string, error) {
 	var a readSkillArgs
 	if err := json.Unmarshal([]byte(args), &a); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
@@ -80,20 +78,9 @@ func (t readSkillTool) Run(ctx context.Context, args string) (string, error) {
 		return "", fmt.Errorf("unknown skill %q", want)
 	}
 
-	// A preloaded body wins; otherwise pull exactly this one via the loader.
-	if body := strings.TrimSpace(found.Body); body != "" {
-		return body, nil
-	}
-	if t.loader == nil {
-		return "", fmt.Errorf("skill %q has no body and no loader is configured", want)
-	}
-	bodies, err := t.loader(ctx, []string{found.ID})
-	if err != nil {
-		return "", fmt.Errorf("loading skill %q: %w", want, err)
-	}
-	body := strings.TrimSpace(bodies[found.ID])
+	body := strings.TrimSpace(found.Body)
 	if body == "" {
-		return "", fmt.Errorf("skill %q loaded empty", want)
+		return "", fmt.Errorf("skill %q has no body", want)
 	}
 	return body, nil
 }

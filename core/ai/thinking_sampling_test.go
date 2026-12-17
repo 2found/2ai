@@ -29,7 +29,7 @@ func TestThinkingSamplingUpstreamOracle(t *testing.T) {
 	for _, tc := range fixture.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			model, request := bytes.Clone(tc.Model), bytes.Clone(tc.Request)
-			got, err := ResolveSamplingParams(tc.Model, tc.Level, tc.Request)
+			got, err := testResolveSamplingParams(tc.Model, tc.Level, tc.Request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,8 +61,8 @@ func TestThinkingSamplingReachesCompatibleProviders(t *testing.T) {
 		build   func(json.RawMessage, TranscriptContext, json.RawMessage) (json.RawMessage, error)
 		prepare func(json.RawMessage, TranscriptContext, json.RawMessage) (json.RawMessage, error)
 	}{
-		{"openai-completions", BuildOpenAICompletionsParams, BuildOpenAICompletionsSimpleOptions},
-		{"openai-responses", BuildOpenAIResponsesParams, BuildOpenAIResponsesSimpleOptions},
+		{"openai-completions", BuildOpenAICompletionsParams, testBuildOpenAICompletionsSimpleOptions},
+		{"openai-responses", BuildOpenAIResponsesParams, testBuildOpenAIResponsesSimpleOptions},
 		{"azure-openai-responses", BuildAzureResponsesParams, BuildAzureResponsesSimpleOptions},
 	} {
 		t.Run(provider.api, func(t *testing.T) {
@@ -124,7 +124,10 @@ func TestThinkingSamplingStaysOutOfOtherProviderBodies(t *testing.T) {
 		prepare func(json.RawMessage, TranscriptContext, json.RawMessage) (json.RawMessage, error)
 		build   func(json.RawMessage, TranscriptContext, json.RawMessage) (json.RawMessage, error)
 	}{
-		{"anthropic-messages", BuildAnthropicSimpleOptions, func(m json.RawMessage, c TranscriptContext, o json.RawMessage) (json.RawMessage, error) {
+		{"anthropic-messages", func(m json.RawMessage, c TranscriptContext, o json.RawMessage) (json.RawMessage, error) {
+			prepared, _, err := buildAnthropicSimpleOptions(m, c, o)
+			return prepared, err
+		}, func(m json.RawMessage, c TranscriptContext, o json.RawMessage) (json.RawMessage, error) {
 			return BuildAnthropicParams(m, c, false, o)
 		}},
 		{"openai-codex-responses", BuildCodexResponsesSimpleOptions, func(m json.RawMessage, c TranscriptContext, o json.RawMessage) (json.RawMessage, error) {

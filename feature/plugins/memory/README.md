@@ -24,8 +24,8 @@ run starts with a cold prefix.
 
 ## Impact on the agent
 
-- Memory is the agent's only cross-run state other than the durable session log.
-  The two answer different questions: the log is "what happened in *this*
+- Memory is the agent's only cross-run state other than the native checkpoint.
+  The two answer different questions: the checkpoint is "what happened in *this*
   conversation", memory is "what do I know".
 - A nil store disables recall and persistence entirely — the loop does not
   branch on it beyond that.

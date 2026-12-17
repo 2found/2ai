@@ -92,9 +92,9 @@ func TestNativeProvidersInheritRelaySynchronization(t *testing.T) {
 	}{
 		{"completions", StreamOpenAICompletions},
 		{"responses", StreamOpenAIResponses},
-		{"anthropic", StreamAnthropic},
-		{"codex-sse", StreamCodexResponsesSSE},
-		{"codex-combined", StreamCodexResponses},
+		{"anthropic", testStreamAnthropic},
+		{"codex-sse", testStreamCodexResponsesSSE},
+		{"codex-combined", testStreamCodexResponses},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

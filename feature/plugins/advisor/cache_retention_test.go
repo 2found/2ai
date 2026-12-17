@@ -30,7 +30,7 @@ func TestReviewerRequestsDisableCaching(t *testing.T) {
 	a, err := agentcore.Build(agentcore.ConfigPlugin(agentcore.Config{Model: "test", NativeProvider: provider(func(ctx context.Context, model json.RawMessage, view ai.TranscriptContext, options map[string]any) (*ai.AssistantMessageEventStream, error) {
 		primary = append(primary, options["cacheRetention"])
 		return ai.ScriptedStream(nativeAnswer("primary answer"))(ctx, model, view, options)
-	})}), advisor.Native(reviews))
+	})}), advisor.NativeWithOptions(reviews, advisor.Plugin{}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,8 +15,6 @@ import (
 	whatwg "github.com/nationallibraryofnorway/whatwg-url/url"
 )
 
-const VendorAzureResponses = "azure-openai-responses"
-
 type AzureResponsesStreamOptions = OpenAICompletionsStreamOptions
 
 // StreamAzureResponses executes Pi's Azure Responses stream directly in Go.

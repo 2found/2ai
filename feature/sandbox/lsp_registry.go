@@ -85,7 +85,7 @@ func (r *LSPSessionRegistry) acquire(key string, start func() (*lspClient, error
 	if r == nil {
 		return nil, errors.New("LSP session registry is nil")
 	}
-	gate := &r.gates[evalRegistryStripe(key)]
+	gate := &r.gates[registryStripe(key)]
 	gate.Lock()
 	defer gate.Unlock()
 
@@ -191,7 +191,7 @@ func (r *LSPSessionRegistry) release(key string, client *lspClient) {
 }
 
 func (r *LSPSessionRegistry) expire(key string, client *lspClient) {
-	gate := &r.gates[evalRegistryStripe(key)]
+	gate := &r.gates[registryStripe(key)]
 	gate.Lock()
 	defer gate.Unlock()
 	r.mu.Lock()
@@ -207,7 +207,7 @@ func (r *LSPSessionRegistry) expire(key string, client *lspClient) {
 }
 
 func (r *LSPSessionRegistry) invalidate(key string, client *lspClient) {
-	gate := &r.gates[evalRegistryStripe(key)]
+	gate := &r.gates[registryStripe(key)]
 	gate.Lock()
 	defer gate.Unlock()
 	r.mu.Lock()
@@ -396,4 +396,14 @@ func (c *lspClient) errorWithStderr(err error) error {
 		return nil
 	}
 	return withLSPStderr(fmt.Errorf("%w", err), c.stderr.String())
+}
+
+// registryStripe spreads session keys over the registry's 64 gates (FNV-1a).
+func registryStripe(key string) uint8 {
+	var hash uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		hash ^= uint32(key[i])
+		hash *= 16777619
+	}
+	return uint8(hash % 64)
 }

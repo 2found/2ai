@@ -147,7 +147,7 @@ func checkCodexHTTPOracle(t *testing.T, simple bool) {
 			if simple {
 				stream, admission = StreamCodexResponsesSimple(ctx, model, NormalizeContext(fixture.Context), streamOptions)
 			} else {
-				stream = StreamCodexResponses(ctx, model, NormalizeContext(fixture.Context), streamOptions)
+				stream = testStreamCodexResponses(ctx, model, NormalizeContext(fixture.Context), streamOptions)
 			}
 			var result *Message
 			if admission == nil {
@@ -202,7 +202,7 @@ func TestCodexSSEHTTPTimeoutAndCancellation(t *testing.T) {
 			token := "header." + base64.StdEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"account"}}`)) + ".signature"
 			model, _ := json.Marshal(map[string]any{"id": "test", "api": "openai-codex-responses", "provider": "openai-codex", "baseUrl": server.URL})
 			options, _ := json.Marshal(map[string]any{"apiKey": token, "timeoutMs": 20})
-			stream := StreamCodexResponsesSSE(ctx, model, NormalizeContext(Context{}), CodexResponsesStreamOptions{Options: options, OnResponse: func(context.Context, CompletionsResponse, json.RawMessage) error { close(observed); return nil }})
+			stream := testStreamCodexResponsesSSE(ctx, model, NormalizeContext(Context{}), CodexResponsesStreamOptions{Options: options, OnResponse: func(context.Context, CompletionsResponse, json.RawMessage) error { close(observed); return nil }})
 			if mode == "cancel" {
 				select {
 				case <-observed:

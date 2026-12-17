@@ -43,13 +43,6 @@ func replaySystemMessageValues(messages *MessageList) ([]ai.Message, error) {
 	return result, nil
 }
 
-func messageListOrEmpty(messages *MessageList) *MessageList {
-	if messages == nil {
-		return NewList[*ai.Message]()
-	}
-	return messages
-}
-
 // MessagePointers exposes the entries of a value slice to the native loop.
 // The loop and its callbacks retain these objects; callers must synchronize
 // any concurrent writes. Replacing a list entry does not replace that object.

@@ -67,13 +67,20 @@ func TestReal_CredentialedToolCall(t *testing.T) {
 	env := agentcore.DefaultEnv()
 	env.Credentials = vault
 
-	provider := ai.NewOpenAIProvider(apiKey, baseURL, ai.DefaultCompat())
+	client, err := ai.NewNativeClient(ai.ClientSpec{Name: "openai", APIKey: apiKey, BaseURL: baseURL})
+	if err != nil {
+		t.Fatalf("NewNativeClient: %v", err)
+	}
+	candidate, err := client.Candidate(model, 0)
+	if err != nil {
+		t.Fatalf("Candidate: %v", err)
+	}
 	agent, err := agentcore.New(agentcore.Config{
-		Provider: provider,
-		Model:    model,
-		Tools:    agentcore.NewToolSet(tool),
-		Policy:   agentcore.NewAllowList(sandbox.ToolHTTPRequest),
-		Env:      &env,
+		NativeProvider: &ai.FallbackProvider{Candidates: []ai.FallbackCandidate{candidate}},
+		Model:          model,
+		Tools:          agentcore.NewToolSet(tool),
+		Policy:         agentcore.NewAllowList(sandbox.ToolHTTPRequest),
+		Env:            &env,
 		Definition: agentcore.AgentDefinition{
 			Agents: "You call authenticated HTTP APIs with the http_request tool. The API key is " +
 				"available ONLY as the credential placeholder token {{cred:API_KEY}} — you never see " +

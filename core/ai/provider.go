@@ -37,22 +37,16 @@ type Model struct {
 	Capabilities protocol.ModelCapabilities `json:"capabilities,omitempty"`
 }
 
-// Provider is the runtime unit: identity, auth, live model list, Chat/Stream.
-type Provider interface {
-	protocol.LLMProvider
-	ID() string
-	Vendor() string
-	DisplayName() string
-	BaseURL() string
-	APIKey() string
+// ModelLister is a provider row's live model list: what New returns.
+type ModelLister interface {
 	ListModels(ctx context.Context) ([]Model, error)
 }
 
-// Spec constructs a provider. Vendor is openai | openai-responses | anthropic |
-// google | gemini, an OAuth subscription vendor (claude-code | openai-codex |
-// google-antigravity), or any OpenAI-compatible name (which requires BaseURL).
-// ID is the caller's stable handle (a workspace provider row id); empty ID
-// falls back to Vendor.
+// Spec names a provider row whose models New lists. Vendor is openai |
+// openai-responses | anthropic | google | gemini, an OAuth subscription vendor
+// (claude-code | openai-codex | google-antigravity | devin | xai-oauth), or any
+// OpenAI-compatible name (which requires BaseURL). ID is the caller's stable
+// handle (a workspace provider row id); empty ID falls back to Vendor.
 type Spec struct {
 	ID      string
 	Vendor  string
@@ -60,8 +54,8 @@ type Spec struct {
 	APIKey  string
 	BaseURL string
 	HTTP    HTTPDoer
-	// Compat selects OpenAI-compatible wire details such as max_tokens versus
-	// max_completion_tokens. Zero uses the vendor default.
+	// Compat describes an OpenAI-compatible vendor; its SupportsTools sets the
+	// listed models' Tools capability. A zero MaxTokensField uses DefaultCompat.
 	Compat Compat
 	// TokenSource is the OAuth account pool a subscription vendor draws
 	// per-request credentials from. Required for OAuth vendors, ignored by
@@ -85,48 +79,4 @@ func NormalizeVendor(v string) string {
 	default:
 		return strings.ToLower(strings.TrimSpace(v))
 	}
-}
-
-// APIKeyOptional reports OpenAI-compatible engines whose normal local/self-
-// hosted deployment accepts unauthenticated requests. These are explicit
-// vendor identities rather than a hostname heuristic so the same configuration
-// works on a laptop (localhost) and a server (a private service/DNS name). A
-// supplied key is still sent, which supports secured deployments of the same
-// engines.
-func APIKeyOptional(vendor string) bool {
-	switch strings.ToLower(strings.TrimSpace(vendor)) {
-	case "ollama", "lm-studio", "lmstudio", "llama.cpp", "llama-cpp", "vllm", "localai", "local-ai", "litellm":
-		return true
-	default:
-		return false
-	}
-}
-
-// chatViaStream drains a streaming-only provider's delta channel into a
-// ChatResponse. Codex and Antigravity have no non-streaming wire, so their
-// Chat is this loop — kept once here so drain semantics (mid-stream error,
-// usage capture, stop reason) can't drift between two copies.
-func chatViaStream(ctx context.Context, p protocol.LLMProvider, req protocol.ChatRequest) (protocol.ChatResponse, error) {
-	ch, err := p.Stream(ctx, req)
-	if err != nil {
-		return protocol.ChatResponse{}, err
-	}
-	var resp protocol.ChatResponse
-	resp.Message.Role = protocol.RoleAssistant
-	for d := range ch {
-		if d.Err != nil {
-			return protocol.ChatResponse{}, d.Err
-		}
-		resp.Message.Content += d.ContentDelta
-		if d.ToolCall != nil {
-			resp.Message.ToolCalls = append(resp.Message.ToolCalls, *d.ToolCall)
-		}
-		if d.Usage.InputTokens != 0 || d.Usage.OutputTokens != 0 || d.Usage.CacheReadTokens != 0 {
-			resp.Usage = d.Usage
-		}
-		if d.StopReason != "" {
-			resp.StopReason = d.StopReason
-		}
-	}
-	return resp, nil
 }

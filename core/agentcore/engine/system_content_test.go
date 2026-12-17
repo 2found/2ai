@@ -1,15 +1,12 @@
 package engine_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"testing"
 
-	"github.com/2found/2ai/core/agentcore/engine"
 	"github.com/2found/2ai/core/ai"
 )
 
@@ -69,15 +66,7 @@ func TestPiSystemContent(t *testing.T) {
 	}
 	var fixture struct {
 		UpstreamCommit string
-		Cases          []struct {
-			Input struct {
-				Kind, Pattern, Role, Operation, History string
-				Stamp                                   any
-				Tools                                   bool
-			}
-			Expected json.RawMessage
-		}
-		Helpers []struct {
+		Helpers        []struct {
 			Pattern, Operation string
 			Expected           json.RawMessage
 		}
@@ -85,84 +74,8 @@ func TestPiSystemContent(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	if fixture.UpstreamCommit != "eeac84ca92498ac18b6832754d01aef1d3c5f654" || len(fixture.Cases) != 201 || len(fixture.Helpers) != 36 {
+	if fixture.UpstreamCommit != "eeac84ca92498ac18b6832754d01aef1d3c5f654" || len(fixture.Helpers) != 36 {
 		t.Fatal("unexpected system-content oracle coverage")
-	}
-	for _, tc := range fixture.Cases {
-		t.Run(fmt.Sprintf("%s/%s/%s/%s/%v/%t/%s", tc.Input.Kind, tc.Input.Pattern, tc.Input.Role, tc.Input.History, tc.Input.Stamp, tc.Input.Tools, tc.Input.Operation), func(t *testing.T) {
-			input := tc.Input
-			var message *ai.Message
-			if input.Kind == "content" {
-				message = systemContentMessage(t, input.Pattern, input.Role, 1)
-			} else {
-				message = systemContentMessage(t, "text", "system", input.Stamp)
-			}
-			if input.Tools {
-				message.ToolsAdded = []ai.Tool{{Name: "echo", Description: "tool", Parameters: json.RawMessage(`{"type":"object"}`)}}
-			}
-			messages := []*ai.Message{message}
-			if strings.HasPrefix(input.History, "prefix") {
-				var stamp any = 2
-				if input.History == "prefix_missing" {
-					stamp = "missing"
-				}
-				if input.History == "prefix_null" {
-					stamp = nil
-				}
-				messages = append([]*ai.Message{systemContentMessage(t, "text", "system", stamp)}, messages...)
-			}
-			if input.History == "suffix_value" {
-				messages = append(messages, systemContentMessage(t, "text", "system", 3))
-			}
-			agent, err := engine.NewAgent(engine.AgentOptions{InitialState: engine.InitialState{Model: json.RawMessage(`{"id":"test","api":"test","provider":"test"}`)}, AgentConfig: engine.AgentConfig{StreamFn: func(context.Context, json.RawMessage, ai.TranscriptContext, map[string]any) (*ai.AssistantMessageEventStream, error) {
-				t.Fatal("unexpected provider call")
-				return nil, nil
-			}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			agent.SetMessages(messages)
-			agent.Steer(&ai.Message{Role: "user", Content: ai.TextContent("queued"), Timestamp: 5})
-			agent.FollowUp(&ai.Message{Role: "user", Content: ai.TextContent("later"), Timestamp: 6})
-			var value, problem any
-			func() {
-				defer func() {
-					if failure := recover(); failure != nil {
-						if input.Operation != "prompt" {
-							t.Errorf("%s panicked instead of returning error: %v", input.Operation, failure)
-						}
-						problem = systemReadFailure(failure)
-					}
-				}()
-				switch input.Operation {
-				case "prompt":
-					value = agent.State().SystemPrompt()
-				case "json":
-					raw, err := json.Marshal(agent.State())
-					if err != nil {
-						problem = systemReadFailure(err)
-						return
-					}
-					var decoded map[string]any
-					if err := json.Unmarshal(raw, &decoded); err != nil {
-						t.Fatal(err)
-					}
-					value = decoded["systemPrompt"]
-				case "reset":
-					if err := agent.Reset(); err != nil {
-						problem = systemReadFailure(err)
-					}
-				}
-			}()
-			// Snapshot before repairing the history: a failed reset must retain queues.
-			expected := map[string]any{"value": value, "error": problem, "history": agent.State().Messages.Values(), "queued": agent.HasQueuedMessages(), "peek": agent.PeekQueuedMessages()}
-			agent.SetMessages([]*ai.Message{{Role: "system", Content: ai.TextContent("repaired"), Timestamp: 9}})
-			if err := agent.Reset(); err != nil {
-				t.Fatal(err)
-			}
-			expected["recovered"] = map[string]any{"prompt": agent.State().SystemPrompt(), "queued": agent.HasQueuedMessages()}
-			assertStateListJSON(t, expected, tc.Expected)
-		})
 	}
 	for _, tc := range fixture.Helpers {
 		t.Run("helper/"+tc.Pattern+"/"+tc.Operation, func(t *testing.T) {

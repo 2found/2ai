@@ -22,9 +22,9 @@ func verdictOutputSchema() *OutputSchema {
 
 func TestOutputSchemaRejectsInvalidSchemaAtBuild(t *testing.T) {
 	_, err := New(Config{
-		Provider: NewFauxProvider(AssistantText(`{"verdict":"allow"}`)),
-		Model:    "test",
-		Policy:   DenyAll{},
+		NativeProvider: scriptedNativeProvider(),
+		Model:          "test",
+		Policy:         DenyAll{},
 		OutputSchema: &OutputSchema{Schema: map[string]any{
 			"type":    "string",
 			"pattern": "[",

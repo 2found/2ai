@@ -18,11 +18,7 @@ type stateListInput struct {
 }
 type stateListFixture struct {
 	UpstreamCommit string
-	Cases          []struct {
-		Input    stateListInput
-		Expected json.RawMessage
-	}
-	Runs []struct {
+	Runs           []struct {
 		Input    stateListInput
 		Expected json.RawMessage
 	}
@@ -38,7 +34,7 @@ func stateListFixtures(t *testing.T) stateListFixture {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	if fixture.UpstreamCommit != "eeac84ca92498ac18b6832754d01aef1d3c5f654" || len(fixture.Cases) != 28 || len(fixture.Runs) != 90 {
+	if fixture.UpstreamCommit != "eeac84ca92498ac18b6832754d01aef1d3c5f654" || len(fixture.Runs) != 90 {
 		t.Fatal("unexpected state-list coverage")
 	}
 	return fixture
@@ -102,69 +98,6 @@ func assertStateListJSON(t *testing.T, value any, expected json.RawMessage) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Go: %s\nPi: %s", raw, expected)
-	}
-}
-
-func checkStateList[T comparable](t *testing.T, agent *engine.Agent, initial []T, index int, current func() *engine.List[T], assign func(*engine.List[T]), replacement func() T, mutate func(T), phase string, expected json.RawMessage) {
-	t.Helper()
-	retained := current()
-	entry := initial[index]
-	probe := replacement()
-	initial[index] = probe
-	initialSame := retained.Get(index) == probe
-	initial[index] = entry
-	switch phase {
-	case "caller_replace":
-		initial[index] = replacement()
-	case "entry_replace":
-		retained.Set(index, replacement())
-	case "append":
-		retained.Append(replacement())
-	case "nested_edit":
-		mutate(retained.Get(index))
-	case "delete":
-		retained.Delete(index)
-	case "shrink":
-		retained.SetLength(0)
-	case "grow":
-		retained.SetLength(retained.Len() + 3)
-	case "assign_empty":
-		assign(engine.NewList[T]())
-	case "assign_new", "retained_after_assign":
-		assign(engine.NewList(replacement()))
-	case "assign_same":
-		assign(retained)
-	case "assign_sparse":
-		retained.Delete(index)
-		assign(retained)
-	case "reset":
-		if err := agent.Reset(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if phase == "retained_after_assign" {
-		retained.Append(replacement())
-	}
-	latest := current()
-	assertStateListJSON(t, map[string]any{
-		"initialSame": initialSame, "sameList": latest == retained,
-		"sameEntry": retained.Get(index) == entry, "retained": retained,
-		"current": latest, "initial": initial, "retainedKeys": retained.Keys(), "currentKeys": latest.Keys(),
-	}, expected)
-}
-
-func TestPiStateLists(t *testing.T) {
-	for _, tc := range stateListFixtures(t).Cases {
-		t.Run(tc.Input.Subject+"/"+tc.Input.Phase, func(t *testing.T) {
-			agent, messages, tools := listAgent(t, nil)
-			if tc.Input.Subject == "messages" {
-				checkStateList(t, agent, messages, 1, func() *engine.MessageList { return agent.State().Messages }, agent.SetMessageList,
-					func() *ai.Message { return listUser("replacement") }, func(m *ai.Message) { m.Timestamp = 77 }, tc.Input.Phase, tc.Expected)
-			} else {
-				checkStateList(t, agent, tools, 0, func() *engine.ToolList { return agent.State().Tools }, agent.SetToolList,
-					func() *engine.Tool { return listTool("replacement") }, func(tool *engine.Tool) { tool.Name = "changed" }, tc.Input.Phase, tc.Expected)
-			}
-		})
 	}
 }
 

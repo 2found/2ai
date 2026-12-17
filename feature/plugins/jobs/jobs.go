@@ -349,16 +349,6 @@ func (b *board) find(id string) (*job, error) {
 	return nil, errNotFound
 }
 
-func (b *board) get(id string) (record, error) {
-	j, err := b.find(id)
-	if err != nil {
-		return record{}, err
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return j.record, nil
-}
-
 // list returns the board's records, newest first.
 func (b *board) list() []record {
 	b.mu.Lock()

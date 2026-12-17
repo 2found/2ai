@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
-	"github.com/2found/2ai/core/ai"
 	"strings"
 	"testing"
 
 	"github.com/2found/2ai/compose/preset"
 	"github.com/2found/2ai/core/agentcore"
+	"github.com/2found/2ai/core/ai"
 	"github.com/2found/2ai/feature/plugins/finishguard"
 	"github.com/2found/2ai/feature/plugins/goal"
 	"github.com/2found/2ai/feature/plugins/jobs"
@@ -32,158 +31,74 @@ func (t *echoTool) Schema() agentcore.ToolSchema {
 
 func (t *echoTool) Run(ctx context.Context, args string) (string, error) { return args, nil }
 
-// fullConfig exercises every branch of the Config → plugin mapping, so parity
-// is proven over the whole surface rather than the fields that happened to be
-// convenient.
-func fullConfig() agentcore.Config {
-	provider := &agentcore.FauxProvider{}
-	retry := agentcore.DefaultRetryPolicy()
-	limits := agentcore.DefaultLimits()
-	limits.MaxTurns = 7
-	env := agentcore.DefaultEnv()
-	comp := agentcore.DefaultCompactionSettings()
-	comp.KeepRecentTokens = 1234
-	parallel := false
+func fixtureProvider() *ai.FallbackProvider {
+	return &ai.FallbackProvider{Candidates: []ai.FallbackCandidate{{Model: json.RawMessage(`{"id":"fixture"}`), Stream: ai.ScriptedStream()}}}
+}
 
+// baseConfig grants the host tool and delegation, so what an agent advertises
+// shows which plugins reached it.
+func baseConfig() agentcore.Config {
 	return agentcore.Config{
-		Provider:   provider,
-		Model:      "primary",
-		Escalation: []agentcore.ModelRung{{Provider: provider, Model: "fallback"}},
-		Retry:      &retry,
-		RefreshKey: func(ctx context.Context, p string) (string, error) { return "k", nil },
-		MaxTokens:  8192, ReasoningEffort: "high",
-		ToolChoice: agentcore.ToolChoice{Mode: agentcore.ToolChoiceNamed, Name: "echo"}, ParallelToolCalls: &parallel,
-		PromptCacheKey: "cache-key", PromptCacheRetention: "long",
-
-		Definition: agentcore.AgentDefinition{ScopeID: "scope", Soul: "soul"},
-		Limits:     &limits,
-		Env:        &env,
-
-		Tools:      agentcore.NewToolSet(&echoTool{name: "echo"}, &echoTool{name: "other"}),
-		Policy:     agentcore.NewAllowList("echo"),
-		Goal:       "ship it",
-		BudgetGate: func(ctx context.Context, u agentcore.Usage) bool { return false },
-		StepGate:   func(ctx context.Context, turn int) error { return nil },
-
-		Session: agentcore.NewMemorySessionStore(), SessionID: "s1", ResumeSession: false,
-		SeedDisabledTools:  []string{"broken"},
-		Compaction:         &comp,
-		CompactionProvider: &ai.FallbackProvider{Candidates: []ai.FallbackCandidate{{Model: json.RawMessage(`{"id":"cheap"}`), Stream: ai.ScriptedStream()}}},
-
-		GetSteeringMessages: func(ctx context.Context) []agentcore.Message { return nil },
-		GetFollowUpMessages: func(ctx context.Context) []agentcore.Message { return nil },
-		PrepareNextTurn: func(ctx context.Context, s agentcore.TurnState) agentcore.TurnState {
-			return s
-		},
-
-		// Every ejectable capability, in one field. Config knows none of their
-		// names — which is why adding a capability never edits agentcore.
-		Extensions: []agentcore.ExtensionFactory{
-			repeatguard.At(3),
-			finishguard.Of(func(context.Context, finishguard.State) string { return "" }),
-			spill.To(spill.NewMemorySpillStore()),
-			jobs.Plugin{},
-			sessionquery.OwnSession(),
-			subagent.SelfOnly(),
-		},
+		NativeProvider: fixtureProvider(),
+		Model:          "fixture",
+		Goal:           "ship it",
+		Tools:          agentcore.NewToolSet(&echoTool{name: "echo"}),
+		Policy:         agentcore.NewAllowList("echo", subagent.ToolSpawnSubagent, todo.ToolName),
 	}
 }
 
-// TestPluginCompositionMatchesNew is the contract that keeps the two entry
-// points honest. agentcore.New applies Config through Registry.ApplyConfig;
-// preset.Plugins routes the same Config through twenty separate plugin
-// packages. They must produce the same agent.
-//
-// If someone adds a Config field and wires it in only one place, this fails.
-func TestPluginCompositionMatchesNew(t *testing.T) {
-	cfg := fullConfig()
+// advertised lists the tools a composed agent offers its model.
+func advertised(t *testing.T, a *agentcore.Agent) map[string]bool {
+	t.Helper()
+	host, err := a.OpenTools(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	raw, err := host.Definitions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var definitions []struct{ Name string }
+	if err := json.Unmarshal(raw, &definitions); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, d := range definitions {
+		names[d.Name] = true
+	}
+	return names
+}
 
+func build(t *testing.T, plugins ...agentcore.Plugin) *agentcore.Agent {
+	t.Helper()
+	a, err := agentcore.Build(plugins...)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	return a
+}
+
+// TestPluginsAgreesWithNew: both entry points route Config through the same
+// applier, so they advertise the same tools.
+func TestPluginsAgreesWithNew(t *testing.T) {
+	cfg := baseConfig()
 	fromConfig, err := agentcore.New(cfg)
 	if err != nil {
-		t.Fatalf("agentcore.New: %v", err)
+		t.Fatal(err)
 	}
-	fromPlugins, err := preset.New(cfg)
-	if err != nil {
-		t.Fatalf("preset.New: %v", err)
-	}
-
-	// Seam parity is the property: every Config field must reach the same seam
-	// through both entry points. The extensions line is compared separately
-	// below, because the two paths legitimately differ there — see the comment
-	// on that check.
-	want, got := withoutExtensions(fromConfig.Describe()), withoutExtensions(fromPlugins.Describe())
-	if want != got {
-		t.Fatalf("plugin composition diverged from New(Config).\n--- New(Config) ---\n%s\n--- preset.New ---\n%s", want, got)
-	}
-
-	// The one deliberate difference: enforcing a goal is a plugin, so
-	// preset.New installs the gate and agentcore.New does not. Config.Goal is
-	// the DURABLE RECORD (both paths set that seam, proven above); holding the
-	// run to it is feature/plugins/goal, which core cannot import.
-	//
-	// Pinned rather than papered over: if the gate ever stops being a plugin —
-	// or preset ever stops wiring it — one of these two fails.
-	if exts := extensionsLine(fromPlugins.Describe()); !strings.Contains(exts, "goal") {
-		t.Fatalf("preset.New must install the goal gate, got extensions: %s", exts)
-	}
-	if exts := extensionsLine(fromConfig.Describe()); strings.Contains(exts, "goal") {
-		t.Fatalf("agentcore.New must NOT install the goal gate (it cannot import the plugin), got: %s", exts)
-	}
-	// Guard against a vacuous pass: a Describe that reported nothing would make
-	// any two agents "equal".
-	for _, marker := range []string{"goal:", "session:", "tools:", "policy:"} {
-		if !strings.Contains(want, marker) {
-			t.Fatalf("Describe() is too thin to prove parity — missing %q", marker)
-		}
-	}
-}
-
-// TestPresetIsAllRealPlugins guards the claim that agentcore is rebuilt FROM
-// the plugin packages: every capability in the default composition must be a
-// named plugin, not something the core quietly does anyway.
-func TestPresetIsAllRealPlugins(t *testing.T) {
-	names := map[string]bool{}
-	for _, p := range preset.Plugins(fullConfig()) {
-		if p.Name() == "" {
-			t.Fatalf("plugin %T has no name", p)
-		}
-		if names[p.Name()] {
-			t.Fatalf("duplicate plugin name %q", p.Name())
-		}
-		names[p.Name()] = true
-	}
-	for _, want := range []string{
-		// seams: exactly one provider each
-		"model", "definition", "tools", "policy", "hooks", "goal",
-		"budget", "session", "memory", "compaction", "steering",
-		// extensions: additive capabilities the loop never names
-		"finish_guard", "repeat_guard", "spill", "jobs", "session_query",
-		"subagent",
-	} {
-		if !names[want] {
-			t.Fatalf("the default composition is missing the %q plugin", want)
-		}
+	want, got := advertised(t, fromConfig), advertised(t, build(t, preset.Plugins(cfg)...))
+	if len(want) != len(got) || !got["echo"] {
+		t.Fatalf("Plugins diverged from New: %v vs %v", got, want)
 	}
 }
 
 // TestFullIsPluginsPlusTheEjectables is the containment contract: Full may only
-// ADD to Plugins. Plugins is what the parity test pins to agentcore.New, so a
-// capability that quietly rewrote or dropped one of its entries would break the
-// proof that the two entry points agree while every test still passed.
+// ADD to Plugins, and every plugin name stays unique.
 func TestFullIsPluginsPlusTheEjectables(t *testing.T) {
-	cfg := fullConfig()
-	cfg.Extensions = nil // Full adds these as named plugins instead.
-
+	cfg := baseConfig()
 	base := preset.Plugins(cfg)
-	full := preset.Full(cfg, preset.Options{
-		Spill: spill.NewMemorySpillStore(),
-	})
-
-	if len(full) <= len(base) {
-		t.Fatalf("Full added nothing: %d plugins vs %d", len(full), len(base))
-	}
-	// Same plugins, same order, for the whole of the base list — Full is a
-	// suffix append, not a re-composition.
+	full := preset.Full(cfg, preset.Options{Spill: spill.NewMemorySpillStore(), Plan: todo.NewStore(), Subagents: &subagent.Plugin{}})
 	for i, p := range base {
 		if full[i].Name() != p.Name() {
 			t.Fatalf("Full diverged from Plugins at %d: %q != %q", i, full[i].Name(), p.Name())
@@ -196,53 +111,29 @@ func TestFullIsPluginsPlusTheEjectables(t *testing.T) {
 		}
 		names[p.Name()] = true
 	}
-	for _, want := range []string{"spill", "jobs", "repeat_guard", "session_query"} {
+	for _, want := range []string{"config", "goal", "memory", "spill", "jobs", "repeat_guard", "session_query", "todo", "subagent"} {
 		if !names[want] {
 			t.Fatalf("Full is missing the %q plugin", want)
 		}
 	}
-}
-
-// TestFullComposesCleanly builds the full agent for real: every one of the five
-// must register without a seam conflict and reach the composed agent. A plugin
-// that only appears in a list it was appended to is not installed.
-func TestFullComposesCleanly(t *testing.T) {
-	cfg := fullConfig()
-	cfg.Extensions = nil
-
-	agent, err := agentcore.Build(preset.Full(cfg, preset.Options{
-		Spill: spill.NewMemorySpillStore(),
-	})...)
-	if err != nil {
-		t.Fatalf("Build(preset.Full): %v", err)
-	}
-	exts := extensionsLine(agent.Describe())
-	for _, want := range []string{"spill", "jobs", "repeat_guard", "session_query"} {
-		if !strings.Contains(exts, want) {
-			t.Fatalf("%q did not reach the composed agent: %s", want, exts)
+	tools := advertised(t, build(t, full...))
+	for _, want := range []string{"echo", "read_spill", jobs.ToolName, todo.ToolName, subagent.ToolSpawnSubagent} {
+		if !tools[want] {
+			t.Errorf("%s did not reach the composed agent: %v", want, tools)
 		}
 	}
 }
 
 // TestFullDegradesWithoutStorage: the zero Options must still build. Spilling
 // needs a durable store, and the honest answer to "none supplied" is to leave
-// the loop's own truncation in place — not to mint locators into a store that
-// dies with the process, which a resumed run would read back as not-found.
+// the loop's own truncation in place.
 func TestFullDegradesWithoutStorage(t *testing.T) {
-	cfg := fullConfig()
-	cfg.Extensions = nil
-
-	agent, err := agentcore.Build(preset.Full(cfg, preset.Options{})...)
-	if err != nil {
-		t.Fatalf("Build(preset.Full) with zero Options: %v", err)
+	tools := advertised(t, build(t, preset.Full(baseConfig(), preset.Options{})...))
+	if tools["read_spill"] {
+		t.Fatal("spill installed with no store")
 	}
-	dump := agent.Describe()
-	if strings.Contains(extensionsLine(dump), "spill") {
-		t.Fatalf("spill installed with no store:\n%s", dump)
-	}
-	// The capabilities that need no configuration are still there.
-	if !strings.Contains(extensionsLine(dump), "jobs") {
-		t.Fatalf("jobs needs no configuration and must still install:\n%s", dump)
+	if !tools[jobs.ToolName] {
+		t.Fatal("jobs needs no configuration and must still install")
 	}
 }
 
@@ -330,72 +221,53 @@ func TestFullGatesAResumedRun(t *testing.T) {
 	}
 }
 
-// TestEjectRemovesEveryTrace is the "plug and eject" claim, checked rather than
-// asserted: build the same agent with and without a capability, and the one
-// without must carry no sign of it — no tool, no name in the extension list.
-//
-// This is the test that would fail if someone re-coupled the loop to a plugin
-// by name, because the loop would keep doing the work with the plugin gone.
+// TestEjectRemovesEveryTrace: build the same agent with and without a
+// capability, and the one without must not advertise its tool. This fails if
+// someone re-couples the loop to a plugin by name.
 func TestEjectRemovesEveryTrace(t *testing.T) {
-	cases := []struct {
+	for _, tc := range []struct {
 		plugin agentcore.Plugin
 		tool   string
 	}{
 		{spill.To(spill.NewMemorySpillStore()), "read_spill"},
 		{jobs.Plugin{}, jobs.ToolName},
-		{sessionquery.OwnSession(), "session_query"},
-		{subagent.SelfOnly(), subagent.ToolSpawnSubagent},
-	}
-	for _, tc := range cases {
+		{subagent.Plugin{}, subagent.ToolSpawnSubagent},
+	} {
 		t.Run(tc.plugin.Name(), func(t *testing.T) {
-			cfg := fullConfig()
-			cfg.Extensions = nil
-
-			with, err := agentcore.Build(append(preset.Plugins(cfg), tc.plugin)...)
-			if err != nil {
-				t.Fatalf("Build with %s: %v", tc.plugin.Name(), err)
+			cfg := baseConfig()
+			if !advertised(t, build(t, append(preset.Plugins(cfg), tc.plugin)...))[tc.tool] {
+				t.Fatalf("%s did not register", tc.plugin.Name())
 			}
-			without, err := preset.New(cfg)
-			if err != nil {
-				t.Fatalf("Build without %s: %v", tc.plugin.Name(), err)
-			}
-
-			// The tool only exists at RUN time (extensions contribute per run),
-			// so prove ejection through what the composition reports.
-			withDump, withoutDump := with.Describe(), without.Describe()
-			if !strings.Contains(withDump, tc.plugin.Name()) {
-				t.Fatalf("%s did not register: %s", tc.plugin.Name(), withDump)
-			}
-			if strings.Contains(withoutDump, tc.plugin.Name()) {
-				t.Fatalf("%s survived its own removal: %s", tc.plugin.Name(), withoutDump)
-			}
-			if strings.Contains(withoutDump, tc.tool) {
-				t.Fatalf("%s is still advertised after ejecting %s", tc.tool, tc.plugin.Name())
+			if advertised(t, build(t, preset.Plugins(cfg)...))[tc.tool] {
+				t.Fatalf("%s is still advertised without %s", tc.tool, tc.plugin.Name())
 			}
 		})
 	}
 }
 
-func TestReplaceSwapsOneSeam(t *testing.T) {
-	list := preset.Replace(preset.Plugins(fullConfig()), agentcore.PolicyDenyAll())
-	agent, err := agentcore.Build(list...)
-	if err != nil {
-		t.Fatal(err)
+// TestReplaceSwapsOnePlugin is how a host changes one capability of Full.
+func TestReplaceSwapsOnePlugin(t *testing.T) {
+	full := preset.Full(baseConfig(), preset.Options{Plan: todo.NewStore()})
+	replaced := preset.Replace(full, todo.Plugin{Store: todo.NewStore(), CheckCompletion: true})
+	if len(replaced) != len(full) {
+		t.Fatalf("Replace changed the plugin count: %d -> %d", len(full), len(replaced))
 	}
-	description := agent.Describe()
-	if !describes(description, "policy", "agentcore.DenyAll") || !describes(description, "goal", "ship it") {
-		t.Fatalf("policy replacement disturbed the composition:\n%s", description)
+	if _, err := agentcore.Build(replaced...); err != nil {
+		t.Fatalf("a replaced plugin must compose: %v", err)
+	}
+	if got := preset.Replace(preset.Plugins(baseConfig()), jobs.Plugin{}); got[len(got)-1].Name() != "jobs" {
+		t.Fatal("Replace must append a plugin that was absent")
 	}
 }
 
 func TestWithoutDropsAPlugin(t *testing.T) {
-	full := preset.Plugins(fullConfig())
-	trimmed := preset.Without(full, "goal", "jobs")
+	full := preset.Plugins(baseConfig())
+	trimmed := preset.Without(full, "goal", "memory")
 	if len(trimmed) != len(full)-2 {
 		t.Fatalf("Without removed %d plugins, want 2", len(full)-len(trimmed))
 	}
 	for _, p := range trimmed {
-		if p.Name() == "goal" || p.Name() == "jobs" {
+		if p.Name() == "goal" || p.Name() == "memory" {
 			t.Fatalf("%q survived removal", p.Name())
 		}
 	}
@@ -405,196 +277,72 @@ func TestWithoutDropsAPlugin(t *testing.T) {
 	}
 }
 
-// TestHandBuiltComposition shows the à-la-carte path: no Config at all, just
-// the plugins an agent actually needs.
-func TestHandBuiltComposition(t *testing.T) {
-	agent, err := agentcore.Build(
-		agentcore.ModelPlugin{Provider: &agentcore.FauxProvider{Responses: []agentcore.ChatResponse{
-			{Message: agentcore.Message{Role: agentcore.RoleAssistant, Content: "hello"}},
-		}}, Model: "m"},
-		agentcore.ToolsOf(&echoTool{name: "echo"}),
-		agentcore.PolicyAllowList("echo"),
-		goal.Until("STATUS appears"),
-		repeatguard.Default(),
-	)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if got := agent.Describe(); !describes(got, "tools", "echo") {
-		t.Fatalf("hand-built composition lost its tool:\n%s", got)
-	}
-}
-
 // TestPolicyDefaultsToDenyAll: a composition that forgets governance must not
 // end up ungoverned.
 func TestPolicyDefaultsToDenyAll(t *testing.T) {
-	agent, err := agentcore.Build(
-		agentcore.ModelPlugin{Provider: &agentcore.FauxProvider{}, Model: "m"},
-		agentcore.ToolsOf(&echoTool{name: "echo"}),
-	)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if !strings.Contains(agent.Describe(), "DenyAll") {
-		t.Fatalf("an agent with no policy plugin must deny by default:\n%s", agent.Describe())
+	cfg := baseConfig()
+	cfg.Policy = nil
+	if tools := advertised(t, build(t, preset.Plugins(cfg)...)); tools["echo"] {
+		t.Fatal("an agent with no policy must deny by default")
 	}
 }
 
-// describes reports whether Describe()'s line for key carries the given value,
-// without depending on the column width Describe pads to.
-func describes(dump, key, value string) bool {
-	for _, ln := range strings.Split(dump, "\n") {
-		k, v, ok := strings.Cut(ln, ":")
-		if ok && strings.TrimSpace(k) == key {
-			return strings.TrimSpace(v) == value
-		}
+// TestDuplicatePluginIsRefused: two plugins with one name is a configuration
+// error, not a silent overwrite.
+func TestDuplicatePluginIsRefused(t *testing.T) {
+	if _, err := agentcore.Build(append(preset.Plugins(baseConfig()), jobs.Plugin{}, jobs.Plugin{})...); err == nil || !strings.Contains(err.Error(), "registered twice") {
+		t.Fatalf("duplicate plugin accepted: %v", err)
 	}
-	return false
 }
 
-// extensionsLine returns the "extensions:" line of a Describe() dump.
-func extensionsLine(desc string) string {
-	for _, line := range strings.Split(desc, "\n") {
-		if strings.HasPrefix(line, "extensions:") {
-			return line
-		}
-	}
-	return ""
-}
-
-// withoutExtensions drops the extensions line so the rest of a Describe() dump
-// can be compared for seam parity.
-func withoutExtensions(desc string) string {
-	var keep []string
-	for _, line := range strings.Split(desc, "\n") {
-		if !strings.HasPrefix(line, "extensions:") {
-			keep = append(keep, line)
-		}
-	}
-	return strings.Join(keep, "\n")
-}
-
-// TestEveryPluginSharesOneInterface is the uniformity check.
-//
-// The value of "everything is a plugin" is that a reader who has understood one
-// plugin has understood them all: every package under feature/plugins exports
-// a value with the SAME two methods, registers through the SAME Registry, and
-// is composed by the SAME Build call. If a capability ever needed a bespoke
-// entry point, this is where that shows up — the odd one out cannot be listed
-// here.
-//
-// Extensions are additionally required to be ExtensionFactory, which is what
-// makes the loop able to drive them without knowing their names.
+// TestEveryPluginSharesOneInterface pins feature/plugins/README.md's claim:
+// every capability is a value with the same two methods, and every ejectable
+// one is also an ExtensionFactory the loop drives without knowing its name.
 func TestEveryPluginSharesOneInterface(t *testing.T) {
-	// Every plugin in the default composition, as agentcore.Plugin. That this
-	// slice type-checks at all is most of the assertion.
-	all := preset.Plugins(fullConfig())
-	if len(all) < 15 {
-		t.Fatalf("only %d plugins in the default composition — the list is stale", len(all))
-	}
-	for _, p := range all {
+	for _, p := range preset.Plugins(baseConfig()) {
 		if p.Name() == "" {
 			t.Fatalf("plugin %T has no name", p)
 		}
 	}
-
-	// The ejectable ones must ALSO satisfy ExtensionFactory: BeginRun is what
-	// the loop calls, and a capability that only implemented Register would be
-	// composed and then never driven.
 	extensions := []agentcore.Plugin{
-		goal.Until("x"),
-		finishguard.Of(func(context.Context, finishguard.State) string { return "" }),
-		repeatguard.At(3),
+		goal.Plugin{Goal: "x"},
+		finishguard.Plugin{Guard: func(context.Context, finishguard.State) string { return "" }},
+		repeatguard.Plugin{Thresholds: []int{3}},
 		spill.To(spill.NewMemorySpillStore()),
 		jobs.Plugin{},
-		sessionquery.OwnSession(),
-		subagent.SelfOnly(),
+		sessionquery.Plugin{Native: true},
+		subagent.Plugin{},
+		todo.With(todo.NewStore()),
 	}
 	for _, p := range extensions {
 		f, ok := p.(agentcore.ExtensionFactory)
 		if !ok {
 			t.Fatalf("%q is registered as an extension but does not implement ExtensionFactory", p.Name())
 		}
-		// BeginRun must be callable on a bare run and must never panic: an
-		// extension that cannot serve declines, it does not fail the run.
+		// An extension that cannot serve a bare run declines; it never fails it.
 		ext, err := f.BeginRun(context.Background(), agentcore.RunInfo{Owner: "run_1"})
 		if err != nil {
 			t.Fatalf("%q failed BeginRun on a minimal run: %v", p.Name(), err)
 		}
-		if ext != nil && ext.Name() == "" {
-			t.Fatalf("%q returned an unnamed extension", p.Name())
+		if ext != nil {
+			if ext.Name() == "" {
+				t.Fatalf("%q returned an unnamed extension", p.Name())
+			}
+			if c, ok := ext.(agentcore.RunCloser); ok {
+				c.CloseRun()
+			}
 		}
 	}
-}
-
-// TestOptInPluginsShareTheSameInterface covers the capabilities that are NOT in
-// the default preset — the ones a composition adds deliberately (a run plan,
-// telemetry, cost accounting, retrieval through a caller's own index, an
-// explicit no-tools stance).
-//
-// They need their own test precisely because preset.Plugins never names them:
-// without this, the only thing holding todo.Plugin and friends
-// to the plugin contract is that they happen to compile, and feature/plugins/README.md's
-// claim that every capability is the same two-method value would be unchecked
-// for exactly the half of the surface that lives outside the default agent.
-func TestOptInPluginsShareTheSameInterface(t *testing.T) {
-	optIn := []agentcore.Plugin{
-		todo.With(todo.NewStore()),
-		agentcore.PolicyDenyAll(),
-		sessionquery.Via(stubQuery{}),
-	}
-	for _, p := range optIn {
-		if p.Name() == "" {
-			t.Fatalf("plugin %T has no name", p)
-		}
-	}
-
-	// Composed together they must produce one working agent: same Registry, same
-	// Build call, no bespoke entry point anywhere.
-	base := []agentcore.Plugin{
-		agentcore.ModelPlugin{Provider: &agentcore.FauxProvider{}, Model: "m"},
-	}
-	reg, err := agentcore.BuildRegistry(append(base, optIn...)...)
-	if err != nil {
-		t.Fatalf("BuildRegistry with the opt-in plugins: %v", err)
-	}
-	// Each one leaves the trace its KIND is supposed to leave: todo a tool,
-	// session_query an extension. Read the registry before building.
-	regDump := reg.Describe()
-	if !strings.Contains(extensionsLine(regDump), "todo") {
-		t.Fatalf("todo did not install its run extension:\n%s", regDump)
-	}
-	if !strings.Contains(extensionsLine(regDump), "session_query") {
-		t.Fatalf("session_query did not install its extension:\n%s", regDump)
-	}
-
-	agent, err := reg.Agent()
-	if err != nil {
-		t.Fatalf("Agent from the opt-in composition: %v", err)
-	}
-	if dump := agent.Describe(); !describes(dump, "policy", "agentcore.DenyAll") {
-		t.Fatalf("PolicyDenyAll did not claim the policy seam:\n%s", dump)
-	}
-}
-
-// stubQuery is a caller-supplied retrieval backend, the thing sessionquery.Via
-// exists to accept.
-type stubQuery struct{}
-
-func (stubQuery) Search(context.Context, sessionquery.SessionQueryRequest) (sessionquery.SessionQueryResult, error) {
-	return sessionquery.SessionQueryResult{}, nil
 }
 
 // TestSeamsAreNotExtensions guards the split the other way: a capability the
-// loop ALWAYS uses is configured through a seam and must not also be pretending
-// to be an ejectable extension. Registering both ways would mean ejecting the
-// plugin changed behaviour while the loop still ran the code — the exact
-// confusion the seam/extension distinction exists to prevent.
+// loop always uses is a seam and must not also pose as an ejectable extension.
 func TestSeamsAreNotExtensions(t *testing.T) {
 	seams := []agentcore.Plugin{
-		agentcore.PolicyAllowList("echo"),
+		agentcore.PolicyPlugin{Policy: agentcore.NewAllowList("echo")},
 		agentcore.CompactionPlugin{},
-		agentcore.ToolsOf(&echoTool{name: "echo"}),
+		agentcore.ToolsPlugin{},
+		agentcore.ConfigPlugin(baseConfig()),
 	}
 	for _, p := range seams {
 		if _, ok := p.(agentcore.ExtensionFactory); ok {

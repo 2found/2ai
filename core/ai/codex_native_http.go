@@ -17,12 +17,6 @@ import (
 
 type CodexResponsesStreamOptions = OpenAICompletionsStreamOptions
 
-// StreamCodexResponsesSSE executes Pi's explicit SSE transport in Go. The
-// combined transport selector is available through StreamCodexResponses.
-// Credentials are a per-call OAuth access token in apiKey.
-func StreamCodexResponsesSSE(ctx context.Context, rawModel json.RawMessage, transcript TranscriptContext, options CodexResponsesStreamOptions) *AssistantMessageEventStream {
-	return streamCodexResponses(ctx, rawModel, transcript, options, true)
-}
 func streamCodexResponses(ctx context.Context, rawModel json.RawMessage, transcript TranscriptContext, options CodexResponsesStreamOptions, sseOnly bool) *AssistantMessageEventStream {
 	return streamCodexResponsesObserved(ctx, rawModel, transcript, options, sseOnly, nil)
 }

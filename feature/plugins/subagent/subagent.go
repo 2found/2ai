@@ -74,8 +74,8 @@ const (
 // widen access — and runs with isolated history, so only its final answer
 // (truncated to MaxOutputBytes) returns to the parent.
 type Plugin struct {
-	// AllowAsync offers run-owned jobs for ephemeral forks. Durable delegation
-	// must continue using its host journal and reattachment protocol.
+	// AllowAsync offers run-owned jobs: a spawn may return a job id and finish
+	// in the background.
 	AllowAsync bool
 	// MaxDepth is how many nesting levels may spawn: 1 (the default) lets the
 	// top-level agent spawn children but forbids grandchildren.
@@ -93,8 +93,7 @@ type Plugin struct {
 	Delegates []Delegate
 	// RunFork selects the consumer's runtime for self-delegation. The child is
 	// always created by Agent.Fork first, so runtime selection cannot widen its
-	// inherited capabilities. Nil uses the native engine with consumer checkpoints
-	// for ephemeral runs; durable self-forks require a native session host.
+	// inherited capabilities. Nil uses the native engine with consumer checkpoints.
 	RunFork ForkRunner
 }
 
@@ -102,20 +101,12 @@ type Plugin struct {
 // the original result, including native state; adapters must not reconstruct a
 // native transcript from its display-only Messages projection.
 type ForkRequest struct {
-	SessionID string
-	Prompt    string
-	Task      string
-	Previous  *agentcore.RunResult
+	Prompt   string
+	Task     string
+	Previous *agentcore.RunResult
 }
 
 type ForkRunner func(context.Context, *agentcore.Agent, ForkRequest, agentcore.StreamSink) (agentcore.RunResult, error)
-
-// SelfOnly enables delegation to ephemeral forks of this agent, with no
-// cross-agent roster.
-func SelfOnly() Plugin { return Plugin{} }
-
-// To enables cross-agent delegation to the named teammates, plus self-forking.
-func To(delegates ...Delegate) Plugin { return Plugin{Delegates: delegates} }
 
 // Name identifies the plugin and the extension it installs.
 func (Plugin) Name() string { return "subagent" }
@@ -149,7 +140,7 @@ func (p Plugin) BeginRun(ctx context.Context, info agentcore.RunInfo) (agentcore
 		}
 		return nil, nil
 	}
-	return &subagentTool{parent: info.Agent, settings: settings, durable: info.Durable, mail: mail}, nil
+	return &subagentTool{parent: info.Agent, settings: settings, mail: mail}, nil
 }
 
 type depthCeilingKey struct{}
@@ -213,7 +204,6 @@ type Delegate struct {
 type subagentTool struct {
 	parent   *agentcore.Agent
 	settings Plugin
-	durable  bool
 	spawned  int32 // atomic; children spawned this run
 	// mail carries op send messages to this run when it is a background child.
 	mail *mailbox
@@ -228,27 +218,6 @@ func (t *subagentTool) Name() string { return ToolSpawnSubagent }
 // fresh Agent instance driving its own isolated history, so a fan-out turn
 // ("spawn three children, then synthesize") runs them concurrently.
 func (t *subagentTool) Parallel() bool { return true }
-
-// RetrySafeCall marks a spawn call safe to re-issue after a crash only when it
-// self-forks through a durable native host: the child session ID is tied to
-// the recorded physical invocation, so a replayed self-fork reattaches — returning a completed child's
-// recorded answer, or resuming an interrupted child from its own durable log —
-// instead of running a duplicate child. A delegate-routed spawn has no such
-// wiring (Delegate.Run is an opaque closure under the target agent's identity),
-// so replaying it would re-run the teammate's entire task; those calls are left
-// dangling for the model to decide. (On a storeless run recovery never happens,
-// so the declaration is moot.)
-func (t *subagentTool) RetrySafeCall(call agentcore.ToolCall) bool {
-	if !t.durable || t.settings.RunFork == nil {
-		return false
-	}
-	var in subagentArgs
-	if err := json.Unmarshal([]byte(call.Arguments), &in); err != nil {
-		return false
-	}
-	who := strings.TrimSpace(in.Agent)
-	return strings.TrimSpace(in.Task) != "" && !in.Async && (who == "" || strings.EqualFold(who, "self"))
-}
 
 func (t *subagentTool) Schema() agentcore.ToolSchema {
 	props := map[string]any{
@@ -265,7 +234,7 @@ func (t *subagentTool) Schema() agentcore.ToolSchema {
 			"description": "Optional JSON Schema the sub-agent's final answer must satisfy. When set, the sub-agent is instructed to end with a bare JSON value, the answer is validated against the schema, and on a violation the sub-agent is re-opened once with the error. You receive the validated JSON — or the raw answer marked as validation-failed if the retry also fails.",
 		},
 	}
-	if t.settings.AllowAsync && !t.durable {
+	if t.settings.AllowAsync {
 		props["async"] = map[string]any{"type": "boolean", "description": "Return a job id immediately. Manage it with the job tool (op wait, status, cancel); the job is cancelled when this run ends."}
 	}
 	// Tool advertisement already applies policy and run-depth gates. Keeping the
@@ -297,7 +266,7 @@ func (t *subagentTool) Schema() agentcore.ToolSchema {
 			"If no target covers the request and you lack the needed access, report the missing source or capability; if the target is ambiguous, ask for concrete task context, not roster management. " +
 			"Each named target uses its own host-defined identity and permissions; its description is a selection hint, not an authorization grant."
 	}
-	if t.settings.AllowAsync && !t.durable {
+	if t.settings.AllowAsync {
 		desc += " For independent work, async:true returns a job receipt. A receipt is not completion: collect the result with the job tool (op wait or status), or cancel unneeded work (op cancel), before claiming success."
 	}
 	return agentcore.ToolSchema{
@@ -361,7 +330,7 @@ func (t *subagentTool) RunStreaming(ctx context.Context, args string, emit func(
 		return "", fmt.Errorf("sub-agent budget exhausted (%d per run) — finish the remaining work yourself", t.settings.MaxPerRun)
 	}
 	if in.Async {
-		if !t.settings.AllowAsync || t.parent.IsDurable() {
+		if !t.settings.AllowAsync {
 			return "", errors.New("async delegation is not available for this run")
 		}
 		values := context.WithoutCancel(ctx)
@@ -470,21 +439,9 @@ func (t *subagentTool) execute(ctx context.Context, in subagentArgs, task string
 			return "", fmt.Errorf("agent %s failed: %w", delegate.Name, err)
 		}
 	} else {
-		// A durable parent gives the child a durable session of its own, with an
-		// ID derived deterministically from the recorded invocation: the same
-		// logical spawn always maps to the same child session (pi's deterministic
-		// child-session IDs). A replayed spawn call therefore REATTACHES instead
-		// of duplicating: a child that already completed returns its recorded
-		// answer without re-running (no duplicate spend or side effects), and a
-		// child that crashed mid-run resumes from its own log. This is what makes
-		// spawn_subagent safe to declare RetrySafe.
-		childSession, sessionErr := t.childSession(ctx)
-		if sessionErr != nil {
-			return "", sessionErr
-		}
-		child := t.parent.Fork(childSession)
+		child := t.parent.Fork()
 		if t.settings.RunFork != nil {
-			res, err = t.settings.RunFork(ctx, child, ForkRequest{SessionID: childSession, Prompt: prompt, Task: task}, sink)
+			res, err = t.settings.RunFork(ctx, child, ForkRequest{Prompt: prompt, Task: task}, sink)
 		} else {
 			seed := []agentcore.Message{{Role: agentcore.RoleUser, Content: prompt}}
 			res, err = child.RunNative(ctx, agentcore.NativeRun{Input: seed, Task: task, Sink: sink})
@@ -502,9 +459,7 @@ func (t *subagentTool) execute(ctx context.Context, in subagentArgs, task string
 		// it hands the parent a killed child's partial state as its ANSWER: the
 		// parent records the shard as reconciled, the batch looks complete, and the
 		// work that was actually interrupted is never redone. Failing the spawn
-		// instead puts an interrupted note in the transcript the model can act on,
-		// and leaves the call replayable — the child session id is deterministic,
-		// so a resume reattaches to the child's own log and finishes it.
+		// instead puts an interrupted note in the transcript the model can act on.
 		if res.StopReason == "aborted" {
 			return "", fmt.Errorf("sub-agent was interrupted before it finished (stop reason: %s)", res.StopReason)
 		}
@@ -534,10 +489,7 @@ func (t *subagentTool) execute(ctx context.Context, in subagentArgs, task string
 // validation-failed rather than erroring the spawn — the parent's model can
 // still read the answer, and the note tells it the JSON is not trustworthy.
 //
-// An ephemeral correction resumes the native checkpoint. A durable correction
-// uses a separate "<childSession>/retry" session seeded from that checkpoint;
-// the original completed child remains immutable. The deterministic id keeps the whole spawn
-// replay-safe: a re-issued spawn reattaches to whichever child log completed.
+// A self-fork correction resumes the child's native checkpoint in a fresh fork.
 // A delegate has no transcript to re-open — Run is an opaque closure — so its
 // retry is a single re-invocation carrying the error in the task.
 func (t *subagentTool) validateWithRetry(ctx context.Context, final string, res agentcore.RunResult, delegate *Delegate, prompt string, schema *jsonschema.Schema, sink agentcore.StreamSink) (string, error) {
@@ -547,10 +499,6 @@ func (t *subagentTool) validateWithRetry(ctx context.Context, final string, res 
 	}
 	retryFinal, retryRes, retryErr := t.retryOnce(ctx, delegate, prompt, res, verr, sink)
 	t.parent.AddChildUsage(retryRes.Usage)
-	var question *agentcore.ChildQuestionError
-	if errors.As(retryErr, &question) {
-		return "", retryErr
-	}
 	// Same guard as the main spawn path: an aborted retry must not hand the
 	// parent a killed child's partial answer — fall back to the first answer.
 	if retryErr == nil && retryRes.StopReason == "aborted" {
@@ -577,17 +525,10 @@ func (t *subagentTool) retryOnce(ctx context.Context, delegate *Delegate, prompt
 		final, usage, err := delegate.Run(ctx, retryTask, sink)
 		return final, agentcore.RunResult{Usage: usage}, err
 	}
-	retrySession, sessionErr := t.childSession(ctx)
-	if sessionErr != nil {
-		return "", agentcore.RunResult{}, sessionErr
-	}
-	if retrySession != "" {
-		retrySession += "/retry"
-	}
-	child := t.parent.Fork(retrySession)
+	child := t.parent.Fork()
 	if t.settings.RunFork != nil {
 		correction := correctionMessage(validationErr).Content
-		r, err := t.settings.RunFork(ctx, child, ForkRequest{SessionID: retrySession, Prompt: correction, Task: "correct the invalid final answer", Previous: &res}, sink)
+		r, err := t.settings.RunFork(ctx, child, ForkRequest{Prompt: correction, Task: "correct the invalid final answer", Previous: &res}, sink)
 		return r.Final, r, err
 	}
 	if len(res.NativeState) > 0 {
@@ -595,22 +536,6 @@ func (t *subagentTool) retryOnce(ctx context.Context, delegate *Delegate, prompt
 		return r.Final, r, err
 	}
 	return "", agentcore.RunResult{}, errors.New("native sub-agent correction requires its checkpoint")
-}
-
-// Durable child identity comes from the recorded physical invocation. Provider
-// call IDs can repeat on later turns and cannot identify a durable child.
-func (t *subagentTool) childSession(ctx context.Context) (string, error) {
-	if !t.durable {
-		return "", nil
-	}
-	if t.settings.RunFork == nil {
-		return "", errors.New("durable sub-agent requires a native session host")
-	}
-	key, ok := agentcore.IdempotencyKey(ctx)
-	if !ok {
-		return "", errors.New("durable sub-agent requires a recorded native invocation")
-	}
-	return t.parent.SessionID() + "/" + key, nil
 }
 
 // clip shortens s for a one-line note.

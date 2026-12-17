@@ -41,7 +41,7 @@ func TestPiTelemetryToJSON(t *testing.T) {
 		if span {
 			raw, err = json.Marshal(value)
 		} else {
-			raw, err = telemetry.StringifyValue(value)
+			raw, err = jsonjs.StringifyValue(value)
 		}
 		var wire, problem any
 		if err != nil {
@@ -144,7 +144,7 @@ func TestPiTelemetryToJSON(t *testing.T) {
 			}
 			result := encode(value, spanValue)
 			result["before"], result["calls"] = before, calls
-			assertSchemaJSON(t, tc.Expected, result)
+			assertJSONEqual(t, tc.Expected, result)
 		})
 	}
 	for _, tc := range fixture.Mutations {
@@ -212,7 +212,7 @@ func TestPiTelemetryToJSON(t *testing.T) {
 			}
 			result := encode(root, false)
 			result["calls"] = calls
-			assertSchemaJSON(t, tc.Expected, result)
+			assertJSONEqual(t, tc.Expected, result)
 		})
 	}
 }
@@ -234,7 +234,7 @@ func TestToJSONNativeBoundaries(t *testing.T) {
 			value[name] = true
 			return receiver, nil
 		})
-		_, err := telemetry.StringifyValue(value)
+		_, err := jsonjs.StringifyValue(value)
 		var cycle *json.UnsupportedValueError
 		if !errors.As(err, &cycle) || calls != 2 {
 			t.Fatalf("cycle: %v calls=%d", err, calls)
@@ -250,7 +250,7 @@ func TestToJSONNativeBoundaries(t *testing.T) {
 			t.Fatal("clone invoked hook")
 		}
 		clone.Set(0, 2)
-		raw, err := telemetry.StringifyValue(clone)
+		raw, err := jsonjs.StringifyValue(clone)
 		if err != nil || string(raw) != "2" || calls != 1 || original.Get(0) != 1 {
 			t.Fatalf("clone export: %s %v calls=%d", raw, err, calls)
 		}
@@ -265,14 +265,14 @@ func TestToJSONNativeBoundaries(t *testing.T) {
 			value["new"] = 3
 			return 2, nil
 		})}
-		raw, err := telemetry.StringifyValue(value)
+		raw, err := jsonjs.StringifyValue(value)
 		if err != nil || string(raw) != `{"2":2,"10":11}` || len(calls) != 1 || calls[0] != "2" {
 			t.Fatalf("map export: %s %v %v", raw, err, calls)
 		}
 	})
 	t.Run("hook replacement precedes unsupported values", func(t *testing.T) {
 		value := telemetry.NewObject(telemetry.Property{Name: "opaque", Value: make(chan int)}, telemetry.Property{Name: "toJSON", Value: telemetry.JSONMethod(func(any, string) (any, error) { return 1, nil })})
-		raw, err := telemetry.StringifyValue(value)
+		raw, err := jsonjs.StringifyValue(value)
 		if err != nil || string(raw) != "1" {
 			t.Fatalf("export: %s %v", raw, err)
 		}
@@ -280,7 +280,7 @@ func TestToJSONNativeBoundaries(t *testing.T) {
 	t.Run("error and panic identity", func(t *testing.T) {
 		failure := errors.New("identity")
 		value := telemetry.NewObject(telemetry.Property{Name: "toJSON", Value: telemetry.JSONMethod(func(any, string) (any, error) { return nil, failure })})
-		if _, err := telemetry.StringifyValue(value); err != failure {
+		if _, err := jsonjs.StringifyValue(value); err != failure {
 			t.Fatalf("error identity: %v", err)
 		}
 		value.Set("toJSON", telemetry.JSONMethod(func(any, string) (any, error) { panic(failure) }))
@@ -289,11 +289,11 @@ func TestToJSONNativeBoundaries(t *testing.T) {
 				t.Fatalf("panic identity: %v", got)
 			}
 		}()
-		telemetry.StringifyValue(value)
+		jsonjs.StringifyValue(value)
 	})
 	t.Run("Go marshaler adapts omitted root", func(t *testing.T) {
 		value := telemetry.NewObject(telemetry.Property{Name: "toJSON", Value: telemetry.JSONMethod(func(any, string) (any, error) { return telemetry.Undefined, nil })})
-		raw, err := telemetry.StringifyValue(value)
+		raw, err := jsonjs.StringifyValue(value)
 		if err != nil || raw != nil {
 			t.Fatalf("stringify: %s %v", raw, err)
 		}

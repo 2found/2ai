@@ -98,9 +98,8 @@ func TestPiCodexWebSocketRequestOracle(t *testing.T) {
 			if tc.Input.CallbackFail {
 				opts.OnProviderStreamEvent = func(context.Context, *json.RawMessage, json.RawMessage) error { return errors.New("callback failed") }
 			}
-			policy := newCodexTransportPolicy()
-			err := processCodexWebSocketStarted(context.Background(), cache, "s", "a", func(context.Context) (*codexSocket, error) { return socket, nil }, body, modelRaw, acc, opts, time.Second, acc.start, policy)
-			result := map[string]any{"stats": policy.snapshot("s"), "requests": requests, "events": events, "output": acc.output, "closes": closes, "cached": cache.entries[codexSocketKey{"s", "a"}] != nil}
+			err := processCodexWebSocketStarted(context.Background(), cache, "s", "a", func(context.Context) (*codexSocket, error) { return socket, nil }, body, modelRaw, acc, opts, time.Second, acc.start)
+			result := map[string]any{"requests": requests, "events": events, "output": acc.output, "closes": closes, "cached": cache.entries[codexSocketKey{"s", "a"}] != nil}
 			if err != nil {
 				name := "Error"
 				var api *codexAPIError
@@ -119,7 +118,7 @@ func TestPiCodexWebSocketRequestOracle(t *testing.T) {
 			if parser != nil {
 				t.Fatal("request listener retained")
 			}
-			assertPiJSON(t, tc.Expected, result)
+			assertPiJSON(t, withoutKey(tc.Expected, "stats"), result)
 		})
 	}
 }
@@ -197,5 +196,5 @@ func TestCodexWebSocketCallbackPanicReleasesLease(t *testing.T) {
 }
 
 func processCodexWebSocket(ctx context.Context, cache *codexSocketCache, session, account string, connect func(context.Context) (*codexSocket, error), body, rawModel json.RawMessage, acc *codexResponsesAccumulator, options CodexResponsesStreamOptions, idle time.Duration) (err error) {
-	return processCodexWebSocketStarted(ctx, cache, session, account, connect, body, rawModel, acc, options, idle, acc.start, nil)
+	return processCodexWebSocketStarted(ctx, cache, session, account, connect, body, rawModel, acc, options, idle, acc.start)
 }

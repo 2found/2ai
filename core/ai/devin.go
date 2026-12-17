@@ -3,8 +3,6 @@ package ai
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -15,10 +13,9 @@ import (
 )
 
 // Devin (Cognition SWE / Codeium Cascade) speaks a Connect-RPC protobuf surface
-// at server.codeium.com, not an OpenAI-shaped wire. This file holds the
-// protocol.LLMProvider adapter (Chat/Stream over the native event stream) and
-// the model listing/uid resolution that the OAuth vendor registry expects; the
-// wire producer itself lives in devin_native.go.
+// at server.codeium.com, not an OpenAI-shaped wire. This file holds the wire
+// constants, model listing and uid resolution; the stream producer itself
+// lives in devin_native.go.
 const (
 	// DevinDefaultBaseURL is the Cascade origin used when a provider row sets none.
 	DevinDefaultBaseURL = "https://server.codeium.com"
@@ -41,240 +38,12 @@ const (
 
 var devinStopPatterns = []string{"<|user|>", "<|bot|>", "<|context_request|>", "<|endoftext|>", "<|end_of_turn|>"}
 
-// DevinProvider is the wire client for the Devin Cascade surface. It is
-// stateless per request apart from the account credential the pooled wrapper
-// installs via applyOAuthToken.
-type DevinProvider struct {
-	// BaseURL overrides the Cascade origin; empty uses DevinDefaultBaseURL.
-	BaseURL string
-	// HTTP serves listing and unary calls.
-	HTTP *http.Client
-	// StreamHTTP serves the chat stream; nil falls back to HTTP.
-	StreamHTTP *http.Client
-
-	// tok is the account credential applied per request by pooledProvider.
-	// AccessToken is the Devin session token (the `devin-session-token$`
-	// prefix is added at wire time).
-	tok OAuthToken
-}
-
-func NewDevinProvider() *DevinProvider {
-	return &DevinProvider{HTTP: NewChatHTTPClient(0), StreamHTTP: NewStreamHTTPClient(0)}
-}
-
-// applyOAuthToken returns a per-call clone carrying the account credential
-// (pooledProvider's oauthTokenApplier seam) so concurrent calls never share
-// the token field.
-func (p *DevinProvider) applyOAuthToken(tok OAuthToken) protocol.LLMProvider {
-	c := *p
-	c.tok = tok
-	return &c
-}
-
-func (p *DevinProvider) Name() string        { return VendorDevin }
-func (p *DevinProvider) SupportsTools() bool { return true }
-
-func (p *DevinProvider) ModelCapabilities(model string) protocol.ModelCapabilities {
-	return CapabilitiesFor(p.Name(), model)
-}
-
-func (p *DevinProvider) streamHTTP() *http.Client {
-	if p.StreamHTTP != nil {
-		return p.StreamHTTP
-	}
-	return p.HTTP
-}
-
-func (p *DevinProvider) baseURL() string {
-	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
-	if base == "" {
-		return DevinDefaultBaseURL
-	}
-	return base
-}
-
 func devinNormalizeSessionToken(token string) string {
 	token = strings.TrimSpace(token)
 	if token == "" || strings.HasPrefix(token, devinSessionPrefix) {
 		return token
 	}
 	return devinSessionPrefix + token
-}
-
-// Stream adapts the native Devin event stream onto the neutral ChatDelta
-// contract.
-func (p *DevinProvider) Stream(ctx context.Context, req protocol.ChatRequest) (<-chan protocol.ChatDelta, error) {
-	session := devinNormalizeSessionToken(p.tok.AccessToken)
-	if session == "" {
-		return nil, &protocol.ProviderError{Provider: p.Name(), Status: http.StatusUnauthorized,
-			Message: "devin: no session credential"}
-	}
-	model, controls, err := devinModelAndControls(req, session, p.baseURL())
-	if err != nil {
-		return nil, err
-	}
-	options := OpenAICompletionsStreamOptions{Client: p.streamHTTP()}
-	options.Options, _ = json.Marshal(controls)
-	transcript := NormalizeContext(Context{
-		SystemPrompt: devinSystemPrompt(req.Messages),
-		Messages:     devinTranscriptMessages(req.Messages),
-		Tools:        devinTranscriptTools(req.Tools),
-	})
-	// The capture carries the attempt's typed error to the adapter; the event
-	// itself can only carry a message string.
-	attemptCtx, capture := WithNativeProviderFailure(ctx)
-	stream := NewAssistantMessageEventStreamFor(attemptCtx)
-	go devinAgentStream(attemptCtx, model, transcript, options, stream)
-
-	out := make(chan protocol.ChatDelta, 32)
-	go func() {
-		defer close(out)
-		for {
-			event, ok, err := stream.Next(context.WithoutCancel(ctx))
-			if err != nil {
-				out <- protocol.ChatDelta{Err: err}
-				return
-			}
-			if !ok {
-				return
-			}
-			switch event.Type {
-			case "text_delta":
-				out <- protocol.ChatDelta{ContentDelta: event.Delta}
-			case "thinking_delta":
-				// Devin thinking is opaque reasoning; carry it as a provider
-				// replay block at block end rather than as visible content.
-			case "toolcall_end":
-				if event.ToolCall != nil {
-					out <- protocol.ChatDelta{ToolCall: &protocol.ToolCall{
-						ID: event.ToolCall.ID, Name: event.ToolCall.Name, Arguments: string(event.ToolCall.Arguments),
-					}}
-				}
-			case "done":
-				usage := protocol.Usage{}
-				if event.Message != nil && event.Message.Usage != nil {
-					usage = event.Message.Usage.Protocol()
-					usage.CostUSD = 0 // the legacy client contract leaves pricing to the host
-				}
-				out <- protocol.ChatDelta{Done: true, StopReason: event.Reason, Usage: usage}
-				return
-			case "error":
-				message := "devin request failed"
-				if event.Error != nil && event.Error.ErrorMessage != nil {
-					message = *event.Error.ErrorMessage
-				}
-				err := capture.Failure()
-				var providerError *protocol.ProviderError
-				if !errors.As(err, &providerError) {
-					providerError = &protocol.ProviderError{Provider: VendorDevin,
-						Status: devinStatusFromMessage(message), Message: message}
-				}
-				out <- protocol.ChatDelta{Err: providerError}
-				return
-			}
-		}
-	}()
-	return out, nil
-}
-
-// devinSystemPrompt joins the request's system messages; devinTranscriptMessages
-// drops them because Cascade carries the prompt as a dedicated request field.
-func devinSystemPrompt(messages []protocol.Message) string {
-	parts := []string{}
-	for _, m := range messages {
-		if m.Role == protocol.RoleSystem && strings.TrimSpace(m.Content) != "" {
-			parts = append(parts, m.Content)
-		}
-	}
-	return joinPromptParts(parts)
-}
-
-// devinTranscriptTools renders the neutral tool schemas into transcript Tools.
-// An enabled strict hint becomes a "prefer" JSON-schema sampling declaration so
-// the wire builder resolves it through ResolveJSONSchemaStrictSampling rather
-// than failing a request an unconstrained schema could still serve.
-func devinTranscriptTools(schemas []protocol.ToolSchema) []Tool {
-	out := make([]Tool, 0, len(schemas))
-	for _, s := range schemas {
-		parameters, err := json.Marshal(s.Parameters)
-		if err != nil || len(s.Parameters) == 0 {
-			parameters = json.RawMessage(`{"type":"object","properties":{}}`)
-		}
-		tool := Tool{Name: s.Name, Description: s.Description, Parameters: parameters}
-		if s.Strict == protocol.ToolStrictEnabled {
-			tool.ConstrainedSampling = json.RawMessage(`{"type":"json_schema","strict":"prefer"}`)
-		}
-		out = append(out, tool)
-	}
-	return out
-}
-
-// devinTranscriptMessages drops system messages: the system prompt is carried
-// separately on the Cascade request (devinSystemPrompt above).
-func devinTranscriptMessages(messages []protocol.Message) []Message {
-	out := make([]Message, 0, len(messages))
-	for _, m := range messages {
-		if m.Role == protocol.RoleSystem {
-			continue
-		}
-		converted := Message{Role: string(m.Role), Content: TextContent(m.Content)}
-		switch m.Role {
-		case protocol.RoleAssistant:
-			blocks := []ContentBlock{}
-			if m.Content != "" {
-				blocks = append(blocks, ContentBlock{Type: "text", Text: m.Content})
-			}
-			for _, call := range m.ToolCalls {
-				blocks = append(blocks, ContentBlock{Type: "toolCall", ID: call.ID, Name: call.Name,
-					Arguments: json.RawMessage(call.Arguments)})
-			}
-			converted.Content = BlockContent(blocks...)
-		case protocol.RoleTool:
-			converted.Role = "toolResult"
-			converted.ToolCallID = m.ToolCallID
-			converted.ToolName = m.Name
-			converted.IsError = m.Error != ""
-		}
-		out = append(out, converted)
-	}
-	return out
-}
-
-// Chat consumes the stream to completion (Cascade has no non-streaming mode).
-func (p *DevinProvider) Chat(ctx context.Context, req protocol.ChatRequest) (protocol.ChatResponse, error) {
-	return chatViaStream(ctx, p, req)
-}
-
-// devinModelAndControls renders the neutral request into the model JSON the
-// native stream expects plus its serializable controls. base is the configured
-// endpoint (already defaulted); the model JSON must carry it — the stream
-// prefers the model's baseUrl over its own fallback.
-func devinModelAndControls(req protocol.ChatRequest, session, base string) (json.RawMessage, map[string]any, error) {
-	model, err := json.Marshal(map[string]any{
-		"id": req.Model, "name": req.Model, "api": VendorDevin, "provider": VendorDevin,
-		"baseUrl": base, "reasoning": true, "input": []string{"text", "image"},
-		"contextWindow": 262144, "maxTokens": devinDefaultMaxTokens,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	controls := map[string]any{"apiKey": session}
-	if req.ReasoningEffort != "" {
-		controls["reasoning"] = req.ReasoningEffort
-	}
-	if req.MaxTokens > 0 {
-		controls["maxTokens"] = req.MaxTokens
-	}
-	if req.Temperature > 0 {
-		controls["temperature"] = req.Temperature
-	}
-	if req.SessionID != "" {
-		controls["sessionId"] = req.SessionID
-	}
-	if req.ParallelToolCalls != nil {
-		controls["parallelToolCalls"] = *req.ParallelToolCalls
-	}
-	return model, controls, nil
 }
 
 // --- model listing and uid resolution ---
@@ -291,7 +60,7 @@ type devinCatalogEntry struct {
 }
 
 // devinCatalogCache memoizes catalog entries per (base URL, session token).
-// More than one slot is needed: the pooled wrapper rotates sessions, and a
+// More than one slot is needed: the account pool rotates sessions, and a
 // single slot would bounce the entry on every other turn.
 var devinCatalogCache = struct {
 	sync.Mutex
@@ -377,9 +146,14 @@ func devinFetchCatalog(ctx context.Context, client HTTPDoer, base, session strin
 	return entries, nil
 }
 
-// listDevinModels returns the wire uids the account can chat with.
-func (p *DevinProvider) listDevinModels(ctx context.Context, client HTTPDoer, tok OAuthToken) ([]Model, error) {
-	entries, err := devinFetchCatalog(ctx, client, p.baseURL(), tok.AccessToken)
+// listDevinModels returns the wire uids the account can chat with. An empty
+// baseURL uses DevinDefaultBaseURL.
+func listDevinModels(ctx context.Context, client HTTPDoer, baseURL string, tok OAuthToken) ([]Model, error) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = DevinDefaultBaseURL
+	}
+	entries, err := devinFetchCatalog(ctx, client, base, tok.AccessToken)
 	if err != nil {
 		return nil, err
 	}

@@ -153,19 +153,3 @@ func (c *codexSocketCache) acquire(ctx context.Context, session, account string,
 	c.insert(key, entry)
 	return c.lease(key, entry, false), nil
 }
-func (c *codexSocketCache) closeSessions(session string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, key := range append([]codexSocketKey(nil), c.order...) {
-		entry := c.entries[key]
-		if session != "" && key.session != session {
-			continue
-		}
-		if entry.stopIdle != nil {
-			entry.stopIdle()
-			entry.stopIdle = nil
-		}
-		entry.socket.closeSilently("debug_close")
-		c.remove(key, entry)
-	}
-}

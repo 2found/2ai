@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/url"
 	"slices"
@@ -54,30 +55,9 @@ func NewNativeClient(spec ClientSpec) (*NativeClient, error) {
 			c.endpoint = DevinDefaultBaseURL
 		}
 	default:
-		// Share established vendor/compat defaults with the existing client factory;
-		// execution below uses only native transports.
-		client, err := NewClient(spec)
-		if err != nil {
+		var err error
+		if c.api, c.provider, c.endpoint, c.compat, err = apiKeyWire(spec); err != nil {
 			return nil, err
-		}
-		c.provider = client.Name()
-		switch p := client.(type) {
-		case *OpenAIProvider:
-			c.api, c.endpoint = "openai-completions", p.BaseURL
-			c.compat = map[string]any{"maxTokensField": p.Compat.MaxTokensField}
-			// Every native candidate is reasoning-capable, which selects the
-			// "developer" instruction role. OpenAI-compatible gateways may drop
-			// that role silently, so the model runs with no system prompt —
-			// persona and guardrails included. Only OpenAI's own API gets it.
-			if !isOpenAIAPI(p.BaseURL) {
-				c.compat["supportsDeveloperRole"] = false
-			}
-		case *OpenAIResponsesProvider:
-			c.api, c.endpoint = "openai-responses", strings.TrimSuffix(p.BaseURL, "/responses")
-		case *AnthropicProvider:
-			c.api, c.endpoint = "anthropic-messages", p.BaseURL
-		default:
-			return nil, errors.New("ai: client has no native transport")
 		}
 	}
 	if IsOAuthVendor(vendor) && spec.TokenSource == nil {
@@ -88,6 +68,69 @@ func NewNativeClient(spec ClientSpec) (*NativeClient, error) {
 		return nil, errors.New("ai: native endpoint must be an HTTP(S) URL without credentials")
 	}
 	return c, nil
+}
+
+// apiKeyWire resolves an API-key vendor's native wire: the API, the provider
+// identity, the endpoint and the compat flags. The vendor is the ClientSpec
+// name as given (trimmed, lower-cased), so an alias that NormalizeVendor would
+// fold ("responses", "compat") is an OpenAI-compatible vendor of that name.
+func apiKeyWire(spec ClientSpec) (api, provider, endpoint string, compat map[string]any, err error) {
+	name := strings.ToLower(strings.TrimSpace(spec.Name))
+	baseURL := spec.BaseURL
+	maxTokensField := spec.Compat.MaxTokensField
+	if maxTokensField == "" {
+		maxTokensField = DefaultCompat().MaxTokensField
+	}
+	switch name {
+	case "", "openai":
+		provider = "openai"
+	case VendorOpenAIResponses:
+		base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+		if base == "" {
+			base = defaultOpenAIBaseURL
+		}
+		return "openai-responses", name, strings.TrimSuffix(base, "/responses"), nil, nil
+	case "anthropic":
+		if strings.TrimSpace(baseURL) == "" {
+			baseURL = defaultAnthropicBaseURL
+		}
+		return "anthropic-messages", name, strings.TrimRight(baseURL, "/"), nil, nil
+	case "deepseek", "opencode", "opencode-zen", "opencode-go":
+		provider = name
+		if baseURL == "" {
+			baseURL = ProviderDefaultURL(name)
+		}
+	case "google", "gemini":
+		// Gemini on Google's OpenAI-compatible surface. An explicit BaseURL
+		// overrides the default endpoint (e.g. a regional proxy); the compat is
+		// always the stock one.
+		provider, maxTokensField = "google", DefaultCompat().MaxTokensField
+		baseURL = defaultGeminiBaseURL
+		if b := strings.TrimSpace(spec.BaseURL); b != "" {
+			baseURL = b
+		}
+	default:
+		// OpenAI-compatible vendors are config, not code: a caller-supplied
+		// base_url + compat. The vendor keeps its identity so traces and tiers
+		// attribute to it, not to "openai".
+		if spec.Compat.MaxTokensField == "" || strings.TrimSpace(baseURL) == "" {
+			return "", "", "", nil, fmt.Errorf("ai: unknown provider %q", spec.Name)
+		}
+		provider = name
+	}
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = defaultOpenAIBaseURL
+	}
+	endpoint = strings.TrimRight(baseURL, "/")
+	compat = map[string]any{"maxTokensField": maxTokensField}
+	// Every native candidate is reasoning-capable, which selects the
+	// "developer" instruction role. OpenAI-compatible gateways may drop that
+	// role silently, so the model runs with no system prompt — persona and
+	// guardrails included. Only OpenAI's own API gets it.
+	if !isOpenAIAPI(endpoint) {
+		compat["supportsDeveloperRole"] = false
+	}
+	return "openai-completions", provider, endpoint, compat, nil
 }
 
 // Candidate resolves a model for the AI fallback provider. ContextWindow is a
@@ -123,7 +166,7 @@ func (c *NativeClient) Candidate(id string, contextWindow int) (FallbackCandidat
 // builders otherwise lower to high for a model that does not list them. A
 // native candidate is a model the host names, so the host chooses its level,
 // as it already decides that the model reasons; a level the model refuses is
-// dropped by the provider session as before.
+// dropped as before.
 var hostThinkingLevels = map[string]string{"xhigh": "xhigh", "max": "max"}
 
 // thinkingLevelsFor adds how a model is told not to reason when it reasons

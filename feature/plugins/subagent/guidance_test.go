@@ -17,7 +17,7 @@ func TestDelegationGuidanceFollowsAdvertisedCapabilities(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
 		installed, granted, named bool
-		async, durable            bool
+		async                     bool
 		depth                     int
 	}{
 		{name: "absent", granted: true},
@@ -27,7 +27,6 @@ func TestDelegationGuidanceFollowsAdvertisedCapabilities(t *testing.T) {
 		{name: "self async", installed: true, granted: true, async: true},
 		{name: "named sync", installed: true, granted: true, named: true},
 		{name: "named async", installed: true, granted: true, named: true, async: true},
-		{name: "durable named", installed: true, granted: true, named: true, async: true, durable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var prompt string
@@ -57,33 +56,15 @@ func TestDelegationGuidanceFollowsAdvertisedCapabilities(t *testing.T) {
 				}
 				cfg.Extensions = []agentcore.ExtensionFactory{plugin}
 			}
-			if tc.durable {
-				cfg.Session, cfg.SessionID = agentcore.NewMemorySessionStore(), "guidance"
-			}
 			a, err := agentcore.New(cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx := agentcore.WithDelegationDepth(context.Background(), tc.depth)
-			if tc.durable {
-				// Durable execution belongs to the consuming session host. Inspect
-				// its actual policy-filtered definitions through the native bridge.
-				host, err := a.OpenTools(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer host.Close()
-				raw, err := host.Definitions(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err = json.Unmarshal(raw, &offered); err != nil {
-					t.Fatal(err)
-				}
-			} else if _, err = a.Prompt(ctx, "hello"); err != nil {
+			if _, err = a.Prompt(ctx, "hello"); err != nil {
 				t.Fatal(err)
 			}
-			if !tc.durable && (!strings.Contains(prompt, "Host-authored mission.") || strings.Contains(prompt, "Delegate one bounded task")) {
+			if !strings.Contains(prompt, "Host-authored mission.") || strings.Contains(prompt, "Delegate one bounded task") {
 				t.Fatal("plugin rewrote the mission or injected an unconditional system instruction", prompt)
 			}
 			visible := tc.installed && tc.granted && tc.depth == 0
@@ -113,7 +94,7 @@ func TestDelegationGuidanceFollowsAdvertisedCapabilities(t *testing.T) {
 				}
 			}
 			_, async := props["async"]
-			wantAsync := tc.async && !tc.durable
+			wantAsync := tc.async
 			if async != wantAsync || strings.Contains(schema.Description, "op wait or status") != wantAsync {
 				t.Fatal("async guidance differs from advertised capability")
 			}

@@ -11,11 +11,9 @@ import (
 	"github.com/2found/2ai/core/telemetry"
 )
 
-// Native binds the reviewer to native AI fallback. It has no tools and accounts
-// every attempt's usage to the actual owning agent, including on child forks.
-func Native(provider *ai.FallbackProvider) agentcore.Plugin { return nativePlugin{provider: provider} }
-
-// NativeWithOptions binds the native reviewer with periodic scheduling and caps.
+// NativeWithOptions binds the reviewer to native AI fallback, with periodic
+// scheduling and caps from options. It has no tools and accounts every
+// attempt's usage to the actual owning agent, including on child forks.
 func NativeWithOptions(provider *ai.FallbackProvider, options Plugin) agentcore.Plugin {
 	return nativePlugin{provider: provider, options: options}
 }

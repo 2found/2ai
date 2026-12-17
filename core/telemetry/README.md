@@ -143,7 +143,7 @@ and containing key, and its return value replaces that position. Recording,
 snapshotting and graph cloning never call it. Export propagates callback errors
 and panics, reads later property values after earlier hooks, and captures object
 keys/array length before visiting children. It does not call a returned object's
-hook again at the same position. `StringifyValue` preserves an undefined root as
+hook again at the same position. `jsonjs.StringifyValue` preserves an undefined root as
 no bytes; Go's `json.Marshaler` adapter must instead return `null`. Go's outer
 `encoding/json` encoder may also apply HTML escaping to the returned bytes.
 
@@ -217,17 +217,6 @@ order. Plain Go maps remain accepted as nested values, but their insertion order
 cannot be recovered; those values export deterministically. Use `NewObject` or
 decoded objects when order matters.
 
-`SchemaDefinition` and its span/event/attribute definitions preserve the
-serializable metadata, including enum/example arrays, sensitivity, cardinality,
-parent vocabularies, and explicit empty events. `DefineSchema` returns the same
-pointer. `CreateTypedSpanStarter` binds a context; its `StartSpan` callback
-receives the span and a starter bound to that span for children. `StartTypedSpan`
-preserves a generic result. Schema values are never inspected at runtime:
-duplicate or unknown names do not introduce runtime validation absent from Pi.
-Go does not infer literal attribute types from a schema value. TypeScript's
-schema-derived overloads/exact attribute constraints have no direct Go equivalent;
-the Go API exposes metadata and runtime behavior, not those compile-time checks.
-
 Other backends use `NewContextWithCallbacks` with `ContextCallbacks` and `NewSpan`
 with `SpanCallbacks`. These concrete callbacks provide the same explicit-parent
 extension point without an interface hierarchy. `NewContext` still binds an
@@ -246,9 +235,6 @@ An opaque span can use an in-memory root context for its children without owning
 a recorded parent span. Its missing mutation callbacks remain inert, including
 deferred readers; creating children still records through that context. Six Go
 regressions cover this boundary for events, attributes and status.
-`test/telemetry.CreateAdapterConformance` supplies ten runner-independent
-cases. Each case creates and closes its own `AdapterFixture`, checks normalized
-snapshots, and returns an error on failure. Run the suite for any new backend.
 
 ## Verification and remaining work
 
@@ -269,9 +255,7 @@ Another 24 source-generated cases verify thrown null, booleans, numbers, strings
 arrays, plain error-shaped objects and named errors, with automatic or explicit
 status. These compare settled snapshots and check that recording preserves the
 original failure, including map/slice/error identity in Go.
-Seven additional schema/starter oracle scenarios check metadata round trips,
-cross-schema children, root reuse, late children, no-op execution and passive
-schema inputs. The Go conformance suite runs all nine mapped source cases plus a
+The Go conformance suite runs all nine mapped source cases plus a
 supplemental normalization case against both the in-memory recorder and a backend
 composed entirely through public callbacks. The mapped names are checked against
 the original nine-case export. Throwing options, attribute, event and status readers
@@ -375,9 +359,8 @@ the original error identity. Go checks cover explicit field absence/null/empty
 strings, live overflow and signed zero, cycles and passive function export.
 
 Run `go test -race ./core/telemetry/...` against the recorded source fixtures.
-The TypeScript reference and generators have been removed. Source provenance
-is retained in `third_party/pi/UPSTREAM.json`; the original MIT notice is in
-`LICENSE.pi`. The native host records request spans and settled trace packets
+The TypeScript reference and generators have been removed. The original MIT
+notice is in `LICENSE.pi`. The native host records request spans and settled trace packets
 through this package and is the server default.
 
 The ordered value containers and JSON codec are shared with the native

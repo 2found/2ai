@@ -43,12 +43,8 @@ func anthropicSpreadObject(raw json.RawMessage) map[string]json.RawMessage {
 	return fields
 }
 
-// StreamAnthropic executes the native Messages provider without a worker.
-func StreamAnthropic(ctx context.Context, rawModel json.RawMessage, transcript TranscriptContext, options AnthropicStreamOptions) *AssistantMessageEventStream {
-	return streamAnthropic(ctx, rawModel, transcript, options, nil, nil)
-}
-
-func streamAnthropic(ctx context.Context, rawModel json.RawMessage, transcript TranscriptContext, options AnthropicStreamOptions, numeric *ThinkingTokenBudget, client *AnthropicMessageClient) *AssistantMessageEventStream {
+// streamAnthropic executes the native Messages provider without a worker.
+func streamAnthropic(ctx context.Context, rawModel json.RawMessage, transcript TranscriptContext, options AnthropicStreamOptions, numeric *ThinkingTokenBudget) *AssistantMessageEventStream {
 	stream := NewAssistantMessageEventStreamFor(ctx)
 	rawModel = append(json.RawMessage(nil), rawModel...)
 	options.Options = append(json.RawMessage(nil), options.Options...)
@@ -71,7 +67,7 @@ func streamAnthropic(ctx context.Context, rawModel json.RawMessage, transcript T
 		now = func() int64 { return time.Now().UnixMilli() }
 	}
 	key := samplingString(controls["apiKey"])
-	oauth := client == nil && model.Provider != "github-copilot" && (model.Provider == VendorClaudeCode || strings.Contains(key, "sk-ant-oat"))
+	oauth := model.Provider != "github-copilot" && (model.Provider == VendorClaudeCode || strings.Contains(key, "sk-ant-oat"))
 	options, callbackFailure := nativeFailureCallbacks(options)
 	recordNativeFailure(ctx, model.Provider, nil, false)
 	acc := newAnthropicAccumulator(model, oauth, GetCurrentTools(transcript.Messages()), controls, stream, now)
@@ -84,11 +80,7 @@ func streamAnthropic(ctx context.Context, rawModel json.RawMessage, transcript T
 		}()
 		err := prepareErr
 		if err == nil {
-			if client != nil {
-				err = runAnthropicClient(ctx, acc, rawModel, transcript, controls, options, client)
-			} else {
-				err = runAnthropicHTTP(ctx, acc, rawModel, transcript, controls, options, numeric)
-			}
+			err = runAnthropicHTTP(ctx, acc, rawModel, transcript, controls, options, numeric)
 		}
 		if err != nil {
 			recordNativeFailure(ctx, model.Provider, err, *callbackFailure)

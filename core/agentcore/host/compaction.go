@@ -196,18 +196,6 @@ func (c *Compactor) matches(saved *Summary, original []json.RawMessage) bool {
 	return true
 }
 
-// PrefixDigest hashes semantic JSON identity without rounding opaque numbers.
-// transcriptMemo.digest computes the same value incrementally.
-func PrefixDigest(messages []json.RawMessage) string {
-	raw, _ := json.Marshal(messages)
-	canonical, err := CanonicalJSON(raw)
-	if err != nil {
-		return ""
-	}
-	digest := sha256.Sum256(canonical)
-	return hex.EncodeToString(digest[:])
-}
-
 // Compactor owns one run's request view and persisted summary. Calls must be serialized.
 // It reads the transcripts it is given in place and may keep reading them
 // while it lives: do not modify one after passing it.
@@ -615,9 +603,6 @@ func (c *Compactor) Restore(raw json.RawMessage) error {
 	c.saved = &saved
 	return nil
 }
-
-// DefaultKeepRecentTokens is the host's default recent-context budget.
-const DefaultKeepRecentTokens = 20000
 
 // ReserveTokens leaves room for the next response when deriving a model budget.
 const ReserveTokens = 16384

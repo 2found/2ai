@@ -104,13 +104,6 @@ func GetInitialSystemMessage(messages []Message) *Message {
 	return nil
 }
 
-func WithoutInitialSystemMessage(messages []Message) []Message {
-	if GetInitialSystemMessage(messages) != nil {
-		return messages[1:]
-	}
-	return messages
-}
-
 func GetCurrentTools(messages []Message) []Tool {
 	tools := []Tool{}
 	for _, message := range messages {
@@ -369,22 +362,6 @@ func GetDeclaredTools(messages []Message) []Tool {
 		}
 	}
 	return tools
-}
-
-func HasToolRedefinitions(messages []Message) bool {
-	declared := map[string]Tool{}
-	for _, message := range messages {
-		if message.Role != "system" {
-			continue
-		}
-		for _, tool := range message.ToolsAdded {
-			if previous, ok := declared[tool.Name]; ok && !DeclarationsEqual(previous, tool) {
-				return true
-			}
-			declared[tool.Name] = tool
-		}
-	}
-	return false
 }
 
 func HasNonAdditiveToolChanges(messages []Message) bool {

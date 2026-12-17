@@ -1,7 +1,6 @@
 package agentcore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,15 +9,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/2found/2ai/core/agentcore/engine"
 	nativehost "github.com/2found/2ai/core/agentcore/host"
 	"github.com/2found/2ai/core/ai"
 	"github.com/2found/2ai/core/telemetry"
 )
-
-const nativeCheckpointRevision = "eeac84ca92498ac18b6832754d01aef1d3c5f654"
 
 // NativeRun supplies an opaque checkpoint and newly authored host input. State
 // must come from RunResult.NativeState, never the display Messages projection.
@@ -66,23 +62,6 @@ type ManualCompaction struct {
 	Instructions string
 }
 
-type nativeQuestion struct {
-	CallID string          `json:"callId"`
-	Args   json.RawMessage `json:"args"`
-}
-
-type nativeCheckpoint struct {
-	Question      *nativeQuestion            `json:"question,omitempty"`
-	Revision      string                     `json:"revision"`
-	Model         json.RawMessage            `json:"model"`
-	Messages      json.RawMessage            `json:"messages"`
-	Summary       json.RawMessage            `json:"summary,omitempty"`
-	Cleared       json.RawMessage            `json:"cleared,omitempty"`
-	Goal          string                     `json:"goal,omitempty"`
-	GoalRevisions []GoalRevision             `json:"goalRevisions,omitempty"`
-	Plugins       map[string]json.RawMessage `json:"plugins,omitempty"`
-}
-
 // RunNative connects composed plugins/tools to the native engine. The engine
 // owns all turn/tool scheduling; AI owns retry and fallback. This entry point
 // uses consumer-owned checkpoints. The server's durable session host additionally
@@ -97,11 +76,7 @@ func (a *Agent) RunNative(ctx context.Context, input NativeRun) (RunResult, erro
 		result, err := a.runNative(telemetry.WithContext(ctx, span.Context()), input)
 		if err == nil || result.StopReason == "aborted" {
 			if result.StopReason == "aborted" {
-				kind := "request_cancelled"
-				if ctx.Err() == context.DeadlineExceeded {
-					kind = "request_timeout"
-				}
-				span.SetSafeOutcome("cancelled", kind)
+				setCancelledOutcome(ctx, span)
 			} else if result.StopReason == "error" {
 				span.SetSafeOutcome("failed", "unknown")
 			} else if result.StopReason != "" && result.StopReason != "stop" && result.StopReason != "end_turn" {
@@ -125,12 +100,6 @@ func (a *Agent) RunNative(ctx context.Context, input NativeRun) (RunResult, erro
 func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResult, failure error) {
 	if a.nativeProvider == nil || len(a.nativeProvider.Candidates) == 0 {
 		return result, errors.New("agentcore: native provider is required")
-	}
-	if a.session != nil || a.sessionID != "" {
-		return result, errors.New("agentcore: durable execution requires the native session host")
-	}
-	if a.prepareNextTurn != nil {
-		return result, errors.New("agentcore: native execution requires native turn preparation")
 	}
 	provider := *a.nativeProvider
 	provider.Retry = a.retry
@@ -267,7 +236,7 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 		sinkMu.Unlock()
 	}()
 
-	h, err := a.openTools(ctx, false, goal)
+	h, err := a.openTools(ctx, goal)
 	if err != nil {
 		return result, err
 	}
@@ -285,29 +254,8 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 		}
 	}
 
-	result.CommandResults = make(map[string]json.RawMessage)
-	commandNames := make([]string, 0, len(input.Commands))
-	for name := range input.Commands {
-		commandNames = append(commandNames, name)
-	}
-	slices.Sort(commandNames)
-	for _, name := range commandNames {
-		command := input.Commands[name]
-		var handler RunCommandHandler
-		for _, ext := range h.exts.all {
-			if ext.Name() == name {
-				handler, _ = ext.(RunCommandHandler)
-				break
-			}
-		}
-		if handler == nil {
-			return result, fmt.Errorf("extension %q does not accept run commands", name)
-		}
-		raw, err := handler.HandleRunCommand(ctx, command)
-		if err != nil {
-			return result, fmt.Errorf("command %s: %w", name, err)
-		}
-		result.CommandResults[name] = raw
+	if result.CommandResults, err = h.runCommands(ctx, input.Commands); err != nil {
+		return result, err
 	}
 
 	system, recalled, err := h.startRun(ctx, input.Task, input.Lifecycle, false)
@@ -338,6 +286,7 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 	if err != nil {
 		return result, err
 	}
+	turnRetry := &failedTurnRetry{policy: a.retry}
 	account := func(outcome ai.AttemptOutcome) {
 		if message := outcome.Message(); message != nil {
 			raw, err := json.Marshal(message)
@@ -350,253 +299,8 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 			}
 		}
 	}
-	budget := effectiveBudget(a.limits.MaxContextTokens, a.contextWindow)
-	policy := nativehost.CompactionPolicy{Budget: budget, KeepRecent: a.compaction.keepRecent(budget), Clearing: a.compaction.ClearToolResults}
-	if input.Compaction != nil {
-		policy = *input.Compaction
-	}
-	policy.Task = input.Task
-	// A skill's instructions stay in force for the whole run.
-	policy.Clearing.ExcludeTools = append(slices.Clone(policy.Clearing.ExcludeTools), readSkillToolName)
-	if policy.Clearing.CacheTTL == 0 {
-		switch a.cacheRetention {
-		case "long":
-			policy.Clearing.CacheTTL = time.Hour
-		case "none":
-			policy.Clearing.CacheTTL = time.Nanosecond
-		}
-	}
-	if policy.Reattach == nil {
-		policy.Reattach = h.reattach
-	}
-	if policy.Archive == nil {
-		for _, ext := range h.exts.all {
-			if archive, ok := ext.(ToolResultArchiver); ok {
-				policy.Archive = func(ctx context.Context, name, id, text string) (string, error) {
-					return archive.ArchiveToolResult(ctx, ToolCall{ID: id, Name: name}, text)
-				}
-				break
-			}
-		}
-	}
-	if policy.Instructions == "" {
-		policy.Instructions = a.compaction.Instructions
-	}
-	// shared is the request the loop is about to send, bound by AdmitRequest
-	// before each compaction check. Admission is serialized, so one slot is enough.
-	var shared struct {
-		index    int
-		controls map[string]any
-		ok       bool
-	}
-	if policy.Summarize == nil {
-		// summaryCall runs one summary request and returns the model's reply text.
-		summaryCall := func(ctx context.Context, provider *ai.FallbackProvider, mode string, start, limit int, open func(index int) (ai.TranscriptContext, map[string]any)) (string, Usage, error) {
-			emit(StreamEvent{Type: StreamProgress, Note: "Compacting context"})
-			defer func() {
-				emit(StreamEvent{Type: StreamProgress, Note: "Context summary chunk settled; compaction may continue"})
-			}()
-			var usage Usage
-			out := ai.NewAssistantMessageEventStream()
-			final, err := telemetry.StartSpan(input.Telemetry, telemetry.SpanOptions{Name: "agentray.ai.compaction", Attributes: telemetry.NewAttributes(telemetry.Property{Name: "compaction.mode", Value: mode})}, func(span *telemetry.Span) (ai.AttemptOutcome, error) {
-				ctx = telemetry.WithContext(ctx, span.Context())
-				trace := ai.NewAttemptTrace(span)
-				return provider.Run(ctx, out, ai.FallbackRequest{Start: start, Candidates: limit,
-					Open: func(ctx context.Context, index, _ int) (*ai.AssistantMessageEventStream, error) {
-						candidate := provider.Candidates[index]
-						transcript, controls := open(index)
-						trace.Start(candidate.Model, transcript)
-						return candidate.Stream(ctx, slices.Clone(candidate.Model), transcript, controls)
-					},
-					Observe: func(ctx context.Context, _ int, attempt ai.FallbackAttempt) error {
-						trace.Finish(attempt)
-						if message := attempt.Outcome.Message(); message != nil {
-							raw, _ := json.Marshal(message)
-							projected, err := ai.ProjectMessage(raw)
-							if err != nil {
-								return err
-							}
-							if projected.Usage != nil {
-								usage = usage.Add(*projected.Usage)
-							}
-						}
-						return nil
-					},
-				})
-			})
-			out.End()
-			if err != nil {
-				return "", usage, err
-			}
-			message := final.Message()
-			if message == nil || message.StopReason == "error" || message.StopReason == "aborted" {
-				return "", usage, errors.New("native compaction failed")
-			}
-			raw, _ := json.Marshal(message)
-			projected, err := ai.ProjectMessage(raw)
-			if err == nil && (len(projected.ToolCalls) > 0 || message.StopReason == "toolUse" || message.StopReason == "length") {
-				return "", usage, errors.New("native compaction did not produce a complete text summary")
-			}
-			return projected.Content, usage, err
-		}
-		// allowance sizes the handoff against actual input capacity. A low
-		// trigger must not erase critical facts merely to fit below an
-		// immutable tool head.
-		allowance := func(prefix json.RawMessage) (int, error) {
-			effectiveBudget := policy.Budget
-			inputCeiling := policy.MaxInputTokens
-			if effectiveBudget <= 0 {
-				effectiveBudget = 64 * 1024
-			}
-			for _, candidate := range provider.Candidates {
-				var model struct{ ContextWindow int }
-				_ = json.Unmarshal(candidate.Model, &model)
-				if candidateBudget := policy.ForWindow(model.ContextWindow).Budget; candidateBudget > 0 {
-					effectiveBudget = min(effectiveBudget, candidateBudget)
-				}
-				if ceiling := policy.ForWindow(model.ContextWindow).MaxInputTokens; ceiling > 0 && (inputCeiling <= 0 || ceiling < inputCeiling) {
-					inputCeiling = ceiling
-				}
-			}
-			summaryBudget := effectiveBudget
-			if inputCeiling > 0 {
-				summaryBudget = inputCeiling
-			}
-			return nativehost.SummaryAllowance(prefix, policy.Task, summaryBudget)
-		}
-		inputBudget := 64 * 1024 // conservative input ceiling for an unknown window
-		for _, candidate := range summarizer.Candidates {
-			var model struct{ ContextWindow int }
-			_ = json.Unmarshal(candidate.Model, &model)
-			if model.ContextWindow > 0 {
-				inputBudget = min(inputBudget, max(256, model.ContextWindow-min(4096, max(256, model.ContextWindow/4))-1024))
-			}
-		}
-		// The standalone summarizer reads a text rendering of the prefix, not its
-		// native JSON: signatures, usage records and inline image bytes cost
-		// tokens and tell a summarizer nothing. A prefix too long for one call
-		// is folded on message boundaries.
-		policy.Summarize = func(ctx context.Context, prefix json.RawMessage, focus string) (string, Usage, error) {
-			summaryTokens, err := allowance(prefix)
-			if err != nil {
-				return "", Usage{}, err
-			}
-			var messages []json.RawMessage
-			if err := json.Unmarshal(prefix, &messages); err != nil {
-				return "", Usage{}, err
-			}
-			instructions := nativehost.SummaryInstructions(summaryTokens, focus, false)
-			// The scratchpad is discarded, so it gets its own output room.
-			controls := map[string]any{"maxTokens": summaryTokens + min(summaryTokens, 4096), "reasoning": "off", "toolChoice": "none", "cacheRetention": "none"}
-			reserve := (len(nativehost.SummarySystemPrompt)+len(instructions))/4 + summaryTokens + 256
-			return nativehost.FoldRendered(ctx, nativehost.RenderTranscript(messages), max(256, inputBudget-reserve), func(ctx context.Context, previous, segment string) (string, Usage, error) {
-				content := "<conversation>\n" + segment + "\n</conversation>\n\n" + instructions
-				if previous != "" {
-					content = "<summary_so_far>\n" + previous + "\n</summary_so_far>\n\nThe conversation continues below. Fold it into the summary so far and write one updated handoff.\n\n" + content
-				}
-				start := selected
-				if a.compactionModel != nil {
-					start = 0
-				}
-				reply, usage, err := summaryCall(ctx, &summarizer, "standalone", start, len(summarizer.Candidates), func(int) (ai.TranscriptContext, map[string]any) {
-					return ai.NormalizeContext(ai.Context{SystemPrompt: nativehost.SummarySystemPrompt, Messages: []ai.Message{{Role: "user", Content: ai.TextContent(content)}}}), maps.Clone(controls)
-				})
-				if err != nil {
-					return "", usage, err
-				}
-				return nativehost.ClampSummary(nativehost.ExtractSummary(reply), summaryTokens), usage, nil
-			})
-		}
-		// Unless StandaloneSummary is set the summary is first asked for as one more turn
-		// of the live conversation: the provider reads the whole transcript from
-		// its prompt cache, and one call replaces a chain of folds. A forced
-		// tool choice or an output schema would shape the reply, so those runs
-		// keep the standalone summarizer.
-		if !a.compaction.StandaloneSummary && policy.SummarizeView == nil && a.toolChoice.Mode == ToolChoiceDefault && a.outputSchema == nil {
-			policy.SummarizeView = func(ctx context.Context, request nativehost.SummaryRequest) (string, Usage, error) {
-				if !shared.ok {
-					return "", Usage{}, errors.New("no live request to share")
-				}
-				index, controls := shared.index, shared.controls
-				var model struct{ ContextWindow int }
-				_ = json.Unmarshal(provider.Candidates[index].Model, &model)
-				if ceiling := policy.ForWindow(model.ContextWindow).MaxInputTokens; ceiling > 0 && nativehost.ContextTokens(request.View)+1024 > ceiling {
-					return "", Usage{}, errors.New("the live request does not leave room for a summary instruction")
-				}
-				var raws []json.RawMessage
-				if err := json.Unmarshal(request.View, &raws); err != nil || request.Cut <= 0 || request.Cut > len(raws) {
-					return "", Usage{}, errors.New("invalid summary view")
-				}
-				prefix, _ := json.Marshal(raws[:request.Cut])
-				summaryTokens, err := allowance(prefix)
-				if err != nil {
-					return "", Usage{}, err
-				}
-				var messages []ai.Message
-				if err := json.Unmarshal(request.View, &messages); err != nil {
-					return "", Usage{}, err
-				}
-				visible := messages[:0]
-				for _, message := range messages {
-					switch message.Role {
-					case "system", "user", "assistant", "toolResult":
-						visible = append(visible, message)
-					}
-				}
-				visible = append(visible, ai.Message{Role: "user", Content: ai.TextContent(nativehost.SummaryInstructions(summaryTokens, request.Instructions, true)), Timestamp: time.Now().UnixMilli()})
-				transcript := ai.NormalizeContext(ai.Context{Messages: visible})
-				// Everything that keys the provider's cache stays as the live
-				// request sent it: tools, tool choice, reasoning and the
-				// cleared view. Only the output allowance grows, so the
-				// scratchpad and the handoff both fit.
-				controls = maps.Clone(controls)
-				if want := summaryTokens + min(summaryTokens, 4096); controlInt(controls["maxTokens"]) < want {
-					controls["maxTokens"] = want
-				}
-				reply, usage, err := summaryCall(ctx, &provider, "shared", index, index+1, func(int) (ai.TranscriptContext, map[string]any) {
-					return transcript, maps.Clone(controls)
-				})
-				if err != nil {
-					return "", usage, err
-				}
-				// A reply without the block is the model carrying on with the
-				// task, not a handoff.
-				if !strings.Contains(reply, "<summary>") {
-					return "", usage, errors.New("shared compaction reply carried no summary block")
-				}
-				return nativehost.ClampSummary(nativehost.ExtractSummary(reply), summaryTokens), usage, nil
-			}
-		}
-	}
-	if len(a.hooks.BeforeCompact) > 0 && policy.Allow == nil {
-		policy.Allow = func(ctx context.Context, prefix json.RawMessage) bool {
-			var raws []json.RawMessage
-			_ = json.Unmarshal(prefix, &raws)
-			settings := a.compaction
-			settings.KeepRecentTokens = policy.KeepRecent
-			request := CompactRequest{Turn: result.Turns, Budget: policy.Budget, Settings: settings}
-			for _, raw := range raws {
-				if message, err := ai.ProjectMessage(raw); err == nil {
-					request.Messages = append(request.Messages, message)
-				}
-			}
-			decision, err := a.hooks.runBeforeCompact(ctx, request)
-			if err != nil {
-				return false
-			}
-			if decision.Messages != nil {
-				_ = a.hooks.emitErr("before_compact", errors.New("a native run keeps its transcript: this hook can skip a compaction but cannot replace the messages; use CompactionSettings.Instructions to shape the summary"))
-			}
-			return !decision.Skip
-		}
-	}
-	observeCompaction := policy.Observe
-	policy.Observe = func(event nativehost.CompactionEvent) {
-		result.Compactions = append(result.Compactions, event)
-		if observeCompaction != nil {
-			observeCompaction(event)
-		}
-	}
+	var shared nativeSharedRequest
+	policy := a.nativeCompactionPolicy(h, input, &provider, &summarizer, &selected, &shared, emit, &result)
 	compactor := nativehost.NewCompactor(nativehost.CompactorOptions{Revision: nativeCheckpointRevision, Policy: policy, Usage: func(u Usage) { result.Usage = result.Usage.Add(u) }})
 	compactor.Learn(transcript)
 	if len(checkpoint.Summary) > 0 {
@@ -667,21 +371,14 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 			stopReason = prepared.StopReason
 		}
 		pending = append(pending, prepared.Messages...)
-		for _, item := range a.drainInbox(InboxSteer) {
-			pending = append(pending, item.Message)
-		}
 		additions, err := nativehost.InputMessages(pending)
 		if err != nil {
 			return nil, err
 		}
 		pending = nil
-		messages := engine.NewList[*ai.Message]()
-		for _, raw := range additions {
-			var message ai.Message
-			if err := json.Unmarshal(raw, &message); err != nil {
-				return nil, err
-			}
-			messages.Append(&message)
+		messages, err := nativeMessageList(additions)
+		if err != nil {
+			return nil, err
 		}
 		system, changed, err := h.RefreshGoal()
 		if err != nil {
@@ -722,13 +419,7 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 		return result, err
 	}
 	if a.toolChoice.Mode != ToolChoiceDefault || a.parallelToolCalls != nil || a.outputSchema != nil {
-		options.Options["onPayload"] = func(_ context.Context, payload, model json.RawMessage) (json.RawMessage, error) {
-			var selected struct{ API string }
-			if err := json.Unmarshal(model, &selected); err != nil {
-				return nil, err
-			}
-			return ai.ApplyNativeControls(selected.API, payload, ai.NativeGenerationControls{ToolChoice: a.toolChoice, ParallelToolCalls: a.parallelToolCalls, OutputSchema: a.outputSchema})
-		}
+		options.Options["onPayload"] = nativePayloadControls(ai.NativeGenerationControls{ToolChoice: a.toolChoice, ParallelToolCalls: a.parallelToolCalls, OutputSchema: a.outputSchema}, false)
 	}
 	// The wrap-up turn after a ceiling keeps its tool declarations, so the
 	// provider still reads the cached prefix, and is asked for with tool
@@ -736,17 +427,9 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 	wrapUp := func(controls map[string]any) map[string]any {
 		controls = maps.Clone(controls)
 		controls["toolChoice"] = "none"
-		controls["onPayload"] = func(_ context.Context, payload, model json.RawMessage) (json.RawMessage, error) {
-			var selected struct{ API string }
-			_ = json.Unmarshal(model, &selected)
-			out, err := ai.ApplyNativeControls(selected.API, payload, ai.NativeGenerationControls{ToolChoice: ToolChoice{Mode: ToolChoiceNone}, ParallelToolCalls: a.parallelToolCalls, OutputSchema: a.outputSchema})
-			if err != nil {
-				// The "toolChoice" option already carries the choice to a
-				// client this payload rewrite does not know.
-				return payload, nil
-			}
-			return out, nil
-		}
+		// The "toolChoice" option already carries the choice to a client this
+		// payload rewrite does not know, so a rewrite failure keeps the payload.
+		controls["onPayload"] = nativePayloadControls(ai.NativeGenerationControls{ToolChoice: ToolChoice{Mode: ToolChoiceNone}, ParallelToolCalls: a.parallelToolCalls, OutputSchema: a.outputSchema}, true)
 		return controls
 	}
 	options.AdmitRequest = func(ctx context.Context, source engine.Request, controls map[string]any) (*engine.RequestAdmission, error) {
@@ -797,18 +480,10 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 								return nil, &ai.PreparationError{Cause: err}
 							}
 						}
-						var messages []ai.Message
-						if err := json.Unmarshal(raw, &messages); err != nil {
+						transcript, err := nativeTranscript(raw)
+						if err != nil {
 							return nil, &ai.PreparationError{Cause: err}
 						}
-						visible := messages[:0]
-						for _, message := range messages {
-							switch message.Role {
-							case "system", "user", "assistant", "toolResult":
-								visible = append(visible, message)
-							}
-						}
-						transcript := ai.NormalizeContext(ai.Context{Messages: visible})
 						// The view is encoded again only for those who read it.
 						if hooked := len(a.hooks.BeforeProviderRequest) > 0; hooked || h.ObservesMessages() {
 							view, err := json.Marshal(transcript.Messages())
@@ -831,6 +506,7 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 					Observe: func(ctx context.Context, _ int, attempt ai.FallbackAttempt) error {
 						account(attempt.Outcome)
 						trace.Finish(attempt)
+						turnRetry.observe(attempt)
 						return nil
 					},
 					Recover: func(ctx context.Context, index int, attempt ai.FallbackAttempt) (bool, error) {
@@ -860,11 +536,7 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 				if message := outcome.Message(); message != nil && (message.StopReason == "error" || message.StopReason == "aborted") {
 					span.SetStatus(telemetry.SpanStatus{Status: "error"})
 					if message.StopReason == "aborted" {
-						kind := "request_cancelled"
-						if ctx.Err() == context.DeadlineExceeded {
-							kind = "request_timeout"
-						}
-						span.SetSafeOutcome("cancelled", kind)
+						setCancelledOutcome(ctx, span)
 					}
 				}
 				return outcome, failure
@@ -881,33 +553,12 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 		if err != nil {
 			return "", err
 		}
-		var outcomes []ToolOutcome
-		for _, value := range turn.ToolResults.Values() {
-			data, err := json.Marshal(value.Details)
-			if err != nil {
-				return "", err
-			}
-			var outcome ToolOutcome
-			if json.Unmarshal(data, &outcome) == nil && outcome.Trace.CallID == value.ToolCallID {
-				outcomes = append(outcomes, outcome)
-			}
+		outcomes, err := nativeTurnOutcomes(turn)
+		if err != nil {
+			return "", err
 		}
-		if len(message.ToolCalls) > 0 {
-			administrative := len(outcomes) == len(message.ToolCalls)
-			for _, outcome := range outcomes {
-				if !outcome.Executed {
-					administrative = false
-				}
-			}
-			for _, call := range message.ToolCalls {
-				if !isBookkeeping(h.tools, call.Name) {
-					administrative = false
-					break
-				}
-			}
-			if administrative {
-				bookkeepingTurns++
-			}
+		if bookkeepingOnly(h.tools, message.ToolCalls, outcomes) {
+			bookkeepingTurns++
 		}
 		decision, err := h.FinishTurn(ctx, CompletedTurn{Info: StopInfo{Final: message.Content, Turns: result.Turns, Tools: slices.Clone(result.Tools)}, Usage: result.Usage, Model: turn.Message.Model, StopReason: turn.Message.StopReason, Calls: message.ToolCalls, Outcomes: outcomes})
 		if err != nil {
@@ -936,9 +587,6 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 			return "end", nil
 		}
 		if len(message.ToolCalls) == 0 && !decision.Continue {
-			for _, item := range a.drainInbox(InboxFollow) {
-				pending = append(pending, item.Message)
-			}
 			if len(pending) > 0 {
 				return "continue", nil
 			}
@@ -953,6 +601,7 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 		if err != nil {
 			return "", err
 		}
+		decision = turnRetry.decide(ctx, turn, decision, func(n string) { emit(StreamEvent{Type: StreamProgress, Turn: result.Turns, Note: n}) })
 		// Every message of the turn has settled: a safe point to resume from.
 		if err := capture(ctx); err != nil {
 			return "", fmt.Errorf("checkpoint: %w", err)
@@ -981,22 +630,8 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 		}
 		settled, encoded[message] = append(settled, raw), raw
 	}
-	// Live completion events follow completion order; the returned audit follows
-	// invocation order, independently of parallel-tool scheduling.
-	type toolGroup struct {
-		order  int
-		traces []ToolTrace
-	}
-	var groups []toolGroup
-	order := map[string]int{}
-	ordinal := 0
-	defer func() {
-		slices.SortStableFunc(groups, func(a, b toolGroup) int { return a.order - b.order })
-		result.Tools = nil
-		for _, group := range groups {
-			result.Tools = append(result.Tools, group.traces...)
-		}
-	}()
+	audit := nativeToolAudit{order: map[string]int{}}
+	defer func() { result.Tools = audit.traces() }()
 	agent.Subscribe(&engine.Listener{Handle: func(ctx context.Context, event engine.Event) error {
 		stream := StreamEvent{Turn: result.Turns}
 		switch event.Type {
@@ -1046,51 +681,19 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 			result.StopReason = event.Message.StopReason
 			stream.Type = StreamMessageEnd
 		case "tool_execution_start":
-			order[event.ToolCallID] = ordinal
-			ordinal++
+			audit.start(event.ToolCallID)
 			stream.Type = StreamToolExecStart
 			stream.Tool = &ToolTrace{CallID: event.ToolCallID, Tool: event.ToolName, Args: string(event.Args)}
 		case "tool_execution_update":
-			// spawn_subagent emits short lifecycle notes as streaming partials.
-			// Those are useful to a live viewer; other tools' partial output may
-			// contain arbitrary result data and stays private to AgentCore.
-			if event.ToolName != "spawn_subagent" || event.PartialResult == nil || event.PartialResult.Content == nil {
-				return nil
-			}
-			raw, err := json.Marshal(event.PartialResult.Content)
-			if err != nil {
-				return nil
-			}
-			note, _, _, err := ai.ProjectContent(raw)
-			if err != nil || note == "" {
+			note := nativeToolUpdateNote(event)
+			if note == "" {
 				return nil
 			}
 			stream.Type = StreamToolExecUpdate
 			stream.Note = note
 		case "tool_execution_end":
 			stream.Type = StreamToolExecEnd
-			var audit ToolOutcome
-			if event.Result != nil {
-				raw, _ := json.Marshal(event.Result.Details)
-				_ = json.Unmarshal(raw, &audit)
-			}
-			trace := audit.Trace
-			if trace.CallID == "" {
-				trace = ToolTrace{CallID: event.ToolCallID, Tool: event.ToolName, Args: string(event.Args), Allowed: !event.IsError}
-				if event.Result != nil {
-					raw, _ := json.Marshal(event.Result.Content)
-					text, _, _, _ := ai.ProjectContent(raw)
-					trace.ResultMeta = text
-					if event.IsError {
-						trace.Error = text
-					}
-				}
-			}
-			group := toolGroup{order: order[event.ToolCallID], traces: []ToolTrace{trace}}
-			for _, nested := range audit.Invocations {
-				group.traces = append(group.traces, nested.Trace)
-			}
-			groups = append(groups, group)
+			trace := audit.end(event)
 			stream.Tool = &trace
 			emit(stream)
 			emit(StreamEvent{Type: StreamTool, Turn: result.Turns, Tool: &trace})
@@ -1192,312 +795,4 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 	}
 
 	return result, failure
-}
-
-// nativeRecalledMemory is the run's recalled memory as a context message ahead
-// of its input, or nil when there is none. It enters the transcript, so later
-// requests read it from the prompt cache instead of rewriting the prefix, and
-// a bullet the request still carries verbatim is not repeated; one covered by a
-// compaction summary is, since the summary may have dropped it.
-//
-// history[i] stands for stored[i]; a stubbed one carries only its role, and is
-// decoded from stored the first time a bullet is looked for.
-func nativeRecalledMemory(recalled []MemoryEntry, history []*ai.Message, stored []json.RawMessage, stubbed []bool, summary json.RawMessage) *ai.Message {
-	if len(recalled) == 0 {
-		return nil
-	}
-	first := 0
-	var saved nativehost.Summary
-	if len(summary) > 0 && json.Unmarshal(summary, &saved) == nil && saved.PrefixCount > 0 && saved.PrefixCount <= len(history) {
-		first = saved.PrefixCount
-	}
-	var texts []string
-	decoded := false
-	memory := renderRecalledMemory(recalled, func(bullet string) bool {
-		if !decoded {
-			decoded = true
-			for i := first; i < len(history); i++ {
-				message := history[i]
-				if message == nil || message.Role != "user" {
-					continue
-				}
-				if stubbed[i] {
-					var full ai.Message
-					if json.Unmarshal(stored[i], &full) != nil {
-						continue
-					}
-					message = &full
-				}
-				texts = append(texts, ai.ContentText(message.Content))
-			}
-		}
-		for _, text := range texts {
-			if strings.Contains(text, bullet) {
-				return true
-			}
-		}
-		return false
-	})
-	if memory == "" {
-		return nil
-	}
-	return &ai.Message{Role: "user", Content: ai.TextContent(memory), Timestamp: time.Now().UnixMilli()}
-}
-
-// observeNativeRequest hands the BeforeProviderRequest hooks a projection of
-// the request about to be sent: the model, the visible messages (the system
-// prompt first), the tool schemas and the cache identity. Native requests keep
-// their provider JSON, so the projection is read-only: a hook that returns a
-// different request is reported as a hook failure (use Hooks.Context or
-// generation controls to change what is sent).
-func (a *Agent) observeNativeRequest(ctx context.Context, model json.RawMessage, view json.RawMessage, tools *engine.ToolList) error {
-	var selected struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(model, &selected)
-	req := ChatRequest{Model: selected.ID, MaxTokens: a.maxTokens, SessionID: a.cacheKey, CacheKey: a.cacheKey, CacheRetention: a.cacheRetention}
-	var raws []json.RawMessage
-	if err := json.Unmarshal(view, &raws); err != nil {
-		return err
-	}
-	for _, raw := range raws {
-		message, err := ai.ProjectMessage(raw)
-		if err != nil {
-			return err
-		}
-		// An empty system message only announces tool changes; Tools
-		// carries those.
-		if message.Role == RoleSystem && message.Content == "" {
-			continue
-		}
-		req.Messages = append(req.Messages, message)
-	}
-	if tools != nil {
-		for _, tool := range tools.Values() {
-			var parameters map[string]any
-			_ = json.Unmarshal(tool.Parameters, &parameters)
-			req.Tools = append(req.Tools, ToolSchema{Name: tool.Name, Description: tool.Description, Parameters: parameters})
-		}
-	}
-	before, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	out, err := a.hooks.runBeforeProviderRequest(ctx, req)
-	if err != nil {
-		return err
-	}
-	if after, err := json.Marshal(out); err == nil && !bytes.Equal(before, after) {
-		return a.hooks.emitErr("before_provider_request", errors.New("native requests are read-only to this hook; rewrite messages with a Hooks.Context hook"))
-	}
-	return nil
-}
-
-// nativeSystemText is the system prompt a transcript already carries: the
-// latest value of the host's section, which a later system message replaces.
-// A resumed run that would send the same text appends nothing, so the
-// transcript does not gain one identical system message per run.
-func nativeSystemText(history []*ai.Message) string {
-	for i := len(history) - 1; i >= 0; i-- {
-		if history[i] == nil || history[i].Role != "system" {
-			continue
-		}
-		for j := len(history[i].Sections) - 1; j >= 0; j-- {
-			if section := history[i].Sections[j]; section.Name == nativeSystemSection {
-				if section.Value == nil {
-					return ""
-				}
-				return *section.Value
-			}
-		}
-	}
-	return ""
-}
-
-const nativeSystemSection = "agentray"
-
-func nativeSystemMessage(system string) *ai.Message {
-	return &ai.Message{Role: "system", Content: ai.TextContent(""), Sections: ai.SystemSections{{Name: nativeSystemSection, Value: &system}}, Timestamp: time.Now().UnixMilli()}
-}
-
-func (h *ToolHost) nativeTools(ctx context.Context, parent telemetry.Context, safeLabels map[string]telemetry.SafeLabels, events func(StreamEvent)) ([]*engine.Tool, error) {
-	definitions, err := h.Definitions(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var raw []json.RawMessage
-	if err := json.Unmarshal(definitions, &raw); err != nil {
-		return nil, err
-	}
-	build := h.nativeToolFactory(parent, safeLabels, events)
-	var tools []*engine.Tool
-	for _, declaration := range raw {
-		tool, err := build(declaration)
-		if err != nil {
-			return nil, err
-		}
-		tools = append(tools, tool)
-	}
-	h.setToolFactory(build, tools)
-	return tools, nil
-}
-
-// readNativeCheckpoint decodes state into checkpoint and returns its
-// transcript as the stored elements (splitStoredMessages): everything but the
-// transcript is decoded, and the transcript is validated as JSON in one pass
-// without being decoded. A state whose "messages" member another key could
-// shadow under encoding/json's case-insensitive matching is decoded whole, as
-// before. An error is the first of decoding and splitting.
-func readNativeCheckpoint(state json.RawMessage, checkpoint *nativeCheckpoint) ([]json.RawMessage, error) {
-	start, end, ok, err := nativehost.LocateMember(state, "messages")
-	if err != nil || !ok {
-		if err := json.Unmarshal(state, checkpoint); err != nil {
-			return nil, err
-		}
-		return splitStoredMessages(checkpoint.Messages)
-	}
-	stored, err := splitStoredMessages(state[start:end:end])
-	if err != nil {
-		return nil, err
-	}
-	rest := make([]byte, 0, len(state)-(end-start)+2)
-	rest = append(append(append(rest, state[:start]...), "[]"...), state[end:]...)
-	if err := json.Unmarshal(rest, checkpoint); err != nil {
-		return nil, err
-	}
-	checkpoint.Messages = state[start:end:end]
-	return stored, nil
-}
-
-// splitStoredMessages is a checkpoint's transcript as its stored elements. A
-// null transcript is empty, as json.Unmarshal reads it.
-func splitStoredMessages(raw json.RawMessage) ([]json.RawMessage, error) {
-	if string(bytes.Trim(raw, " \t\r\n")) == "null" {
-		return nil, nil
-	}
-	return nativehost.SplitMessages(raw)
-}
-
-// nativeHistory is the engine's history for stored messages. The engine reads
-// a message's role, and a system message's sections and tool declarations;
-// so a user, assistant or tool result message in the shape 2ai writes becomes
-// a role-only stand-in (stubbed), and only the others are decoded.
-func nativeHistory(stored []json.RawMessage, transcript *nativehost.Transcript) ([]*ai.Message, []bool, error) {
-	history := make([]*ai.Message, len(stored))
-	stubbed := make([]bool, len(stored))
-	stubs := make([]ai.Message, 0, len(stored))
-	for i, raw := range stored {
-		if role, ok := transcript.PlainRole(i); ok && (role == "user" || role == "assistant" || role == "toolResult") {
-			stubs = append(stubs, ai.Message{Role: role})
-			history[i], stubbed[i] = &stubs[len(stubs)-1], true
-			continue
-		}
-		if string(raw) == "null" {
-			continue // as a decoded []*ai.Message holds it
-		}
-		message := new(ai.Message)
-		if err := json.Unmarshal(raw, message); err != nil {
-			return nil, nil, err
-		}
-		history[i] = message
-	}
-	return history, stubbed, nil
-}
-
-// writeNativeCheckpoint is json.Marshal(checkpoint) with messages as its
-// transcript, written as they are rather than re-encoded: a stored message
-// keeps its stored bytes, and one the run settled is json.Marshal's encoding
-// already. For messages in that encoding the result is json.Marshal's.
-func writeNativeCheckpoint(checkpoint nativeCheckpoint, messages []json.RawMessage) (json.RawMessage, error) {
-	head, err := json.Marshal(struct {
-		Question *nativeQuestion `json:"question,omitempty"`
-		Revision string          `json:"revision"`
-		Model    json.RawMessage `json:"model"`
-	}{checkpoint.Question, checkpoint.Revision, checkpoint.Model})
-	if err != nil {
-		return nil, err
-	}
-	tail, err := json.Marshal(struct {
-		Summary       json.RawMessage            `json:"summary,omitempty"`
-		Cleared       json.RawMessage            `json:"cleared,omitempty"`
-		Goal          string                     `json:"goal,omitempty"`
-		GoalRevisions []GoalRevision             `json:"goalRevisions,omitempty"`
-		Plugins       map[string]json.RawMessage `json:"plugins,omitempty"`
-	}{checkpoint.Summary, checkpoint.Cleared, checkpoint.Goal, checkpoint.GoalRevisions, checkpoint.Plugins})
-	if err != nil {
-		return nil, err
-	}
-	size := len(head) + len(`,"messages":[]`) + len(tail)
-	for _, raw := range messages {
-		size += len(raw) + 1
-	}
-	out := make([]byte, 0, size)
-	out = append(out, head[:len(head)-1]...)
-	out = append(out, `,"messages":[`...)
-	for i, raw := range messages {
-		if i > 0 {
-			out = append(out, ',')
-		}
-		out = append(out, raw...)
-	}
-	out = append(out, ']')
-	if len(tail) > 2 {
-		out = append(out, ',')
-		out = append(out, tail[1:]...)
-	} else {
-		out = append(out, '}')
-	}
-	return out, nil
-}
-
-// joinRawMessages encodes a JSON array of already encoded messages.
-func joinRawMessages(messages []json.RawMessage) json.RawMessage {
-	size := 2
-	for _, raw := range messages {
-		size += len(raw) + 1
-	}
-	out := make([]byte, 0, size)
-	out = append(out, '[')
-	for i, raw := range messages {
-		if i > 0 {
-			out = append(out, ',')
-		}
-		out = append(out, raw...)
-	}
-	return append(out, ']')
-}
-
-// nativeContextWindow is a native model's declared window, or 0.
-func nativeContextWindow(model json.RawMessage) int {
-	var declared struct{ ContextWindow int }
-	_ = json.Unmarshal(model, &declared)
-	return declared.ContextWindow
-}
-
-// nativePluginState collects every extension's checkpoint state.
-func (h *ToolHost) nativePluginState() (map[string]json.RawMessage, error) {
-	plugins := make(map[string]json.RawMessage)
-	for _, ext := range h.exts.all {
-		if state, ok := ext.(NativeStateContributor); ok {
-			raw, err := state.NativeState()
-			if err != nil {
-				return nil, fmt.Errorf("checkpoint %s: %w", ext.Name(), err)
-			}
-			plugins[ext.Name()] = raw
-		}
-	}
-	return plugins, nil
-}
-
-// controlInt reads a numeric request control, or 0.
-func controlInt(value any) int {
-	switch v := value.(type) {
-	case int:
-		return v
-	case int64:
-		return int(v)
-	case float64:
-		return int(v)
-	}
-	return 0
 }

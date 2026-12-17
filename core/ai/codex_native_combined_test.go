@@ -75,7 +75,7 @@ func TestCodexCombinedTransportLifecycle(t *testing.T) {
 			}))
 			defer server.Close()
 			session := t.Name()
-			defer codexNativePolicy.reset(session)
+			defer codexNativePolicy.forget(session)
 			defer codexNativeSockets.closeSessions(session)
 			token := "h." + base64.StdEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"account"}}`)) + ".s"
 			modelRaw, _ := json.Marshal(map[string]any{"id": "test", "api": "openai-codex-responses", "provider": "openai-codex", "baseUrl": server.URL, "input": []string{"text"}})
@@ -92,7 +92,7 @@ func TestCodexCombinedTransportLifecycle(t *testing.T) {
 				return json.RawMessage(`{"model":"replacement","store":false,"input":[],"marker":"same-payload"}`), nil
 			}, OnResponse: func(context.Context, CompletionsResponse, json.RawMessage) error { responseCalls++; return nil }, Now: func() int64 { return 100 }}
 			for call := 0; call < 2; call++ {
-				stream := StreamCodexResponses(ctx, modelRaw, NormalizeContext(Context{}), options)
+				stream := testStreamCodexResponses(ctx, modelRaw, NormalizeContext(Context{}), options)
 				result, err := stream.Result(ctx)
 				if err != nil {
 					t.Fatal(err)

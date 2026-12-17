@@ -241,9 +241,6 @@ func TestNativeCompactionProviderAnswersSummaries(t *testing.T) {
 	if main.summaries != 0 || summarizer.summaries == 0 || summarizer.calls != 0 {
 		t.Fatalf("main summaries=%d, compaction model summaries=%d calls=%d", main.summaries, summarizer.summaries, summarizer.calls)
 	}
-	if !strings.Contains(a.Describe(), "compaction_model") || !strings.Contains(a.Describe(), "fixture") {
-		t.Fatal("Describe does not name the compaction model")
-	}
 	if _, err := agentcore.New(agentcore.Config{Model: "fixture", NativeProvider: main.provider(), CompactionProvider: &ai.FallbackProvider{}}); err == nil {
 		t.Fatal("accepted a compaction provider without candidates")
 	}

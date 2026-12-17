@@ -58,18 +58,15 @@ type CredentialResolver interface {
 // execute untrusted code or resolve a secret.
 func DefaultEnv() Env { return Env{} }
 
-// sandboxSessionKey carries the persistent-session id down the context into a
-// session-aware Sandbox backend. agentcore stays generic: it never learns what
-// the id means; it only lets a session-capable tool (computer_use) key a
-// long-lived execution environment so installed packages and written files
-// survive across tool calls in one conversation — the property that turns a
-// one-shot shell into a Claude-Code-level computer-use surface.
+// sandboxSessionKey carries the conversation id down the context into a
+// session-aware tool. agentcore stays generic: it never learns what the id
+// means; it only lets a tool (a language server) key a long-lived process to
+// one conversation.
 type sandboxSessionKey struct{}
 
-// WithSandboxSession tags ctx with a stable session id a SessionSandbox uses to
-// reuse one persistent container across tool calls. The consumer (the Runner)
-// sets it to the conversation session id just before driving the loop; an empty
-// id is a no-op and leaves tools on the ephemeral, throwaway-container path.
+// WithSandboxSession tags ctx with a stable conversation id a session-aware tool
+// uses to reuse one long-lived process across tool calls. The host sets it just
+// before driving the loop; an empty id is a no-op.
 func WithSandboxSession(ctx context.Context, id string) context.Context {
 	if id == "" {
 		return ctx
@@ -104,20 +101,6 @@ type Sandbox interface {
 	// SandboxResult, not an error — error is reserved for the sandbox itself
 	// failing to run (backend unavailable, image missing).
 	Exec(ctx context.Context, req SandboxExec) (SandboxResult, error)
-}
-
-// SessionSandbox is an optional capability a Sandbox backend may also implement
-// to support persistent computer-use sessions. When req.Session is non-empty,
-// Exec reuses one long-lived container keyed by that id so packages installed
-// and files written by an earlier call are visible to a later one (e.g. `pip
-// install python-docx` then a script that imports it). CloseSession tears the
-// container down when the conversation ends; a backend that does not implement
-// this interface simply runs every call ephemerally.
-type SessionSandbox interface {
-	Sandbox
-	// CloseSession reaps the persistent container for id, if any. It is
-	// idempotent: closing an unknown or already-closed session is not an error.
-	CloseSession(id string) error
 }
 
 // ProcessSandbox is the optional interactive-process capability implemented by
@@ -174,17 +157,10 @@ type SandboxExec struct {
 	// the backend default (the ephemeral scratch workdir). Set it to a mount
 	// target so the command runs against shared workspace files.
 	Workdir string
-	// Session, when non-empty, requests persistent execution: a SessionSandbox
-	// reuses one long-lived container keyed by this id across calls, so installed
-	// packages and written files survive between tool invocations. Empty (the
-	// default) runs the command in a fresh, throwaway container — the fail-safe
-	// path every backend supports. The container's network/mount/limit envelope
-	// is fixed by the first call that opens the session.
-	Session string
 	// Image, when non-empty, requests a specific sandbox image for this exec,
 	// overriding the backend's default image selection. It lets distinct tools run
-	// in purpose-built images within one host (e.g. computer_use in a doc-toolchain
-	// image, browser_use in a Chrome image) without sharing a container. A backend
+	// in purpose-built images within one host (e.g. a language server in its
+	// toolchain image) without sharing a container. A backend
 	// that cannot honor it MUST ignore it and fall back to its default — the
 	// fail-safe path; agentcore stays generic and never interprets the value.
 	Image string

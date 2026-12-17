@@ -46,11 +46,11 @@ func TestAgentRetriesPreOutputInBandThrottle(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	var visible strings.Builder
-	result, err := agent.PromptStream(context.Background(), "go", func(event agentcore.StreamEvent) {
+	result, err := promptStream(agent, func(event agentcore.StreamEvent) {
 		visible.WriteString(event.Token)
 	})
 	if err != nil {
-		t.Fatalf("PromptStream: %v", err)
+		t.Fatalf("RunNative: %v", err)
 	}
 	if result.Final != "recovered" || visible.String() != "recovered" || calls.Load() != 2 {
 		t.Fatalf("final=%q visible=%q calls=%d, want recovered/recovered/2", result.Final, visible.String(), calls.Load())
@@ -74,11 +74,11 @@ func TestAgentDoesNotReplayInBandErrorAfterVisibleOutput(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	var visible strings.Builder
-	_, err = agent.PromptStream(context.Background(), "go", func(event agentcore.StreamEvent) {
+	_, err = promptStream(agent, func(event agentcore.StreamEvent) {
 		visible.WriteString(event.Token)
 	})
 	if err == nil {
-		t.Fatal("PromptStream succeeded after an in-band failure")
+		t.Fatal("RunNative succeeded after an in-band failure")
 	}
 	if visible.String() != "partial" || calls.Load() != 1 {
 		t.Fatalf("visible=%q calls=%d, want partial/1", visible.String(), calls.Load())
@@ -210,4 +210,10 @@ func TestNativeAgentRunsADigitLeadingToolThroughARewritingGateway(t *testing.T) 
 	if ran.Load() != 1 || result.Final != "scanned" || calls.Load() != 2 {
 		t.Fatalf("tool ran %d times, final=%q, model calls=%d", ran.Load(), result.Final, calls.Load())
 	}
+}
+
+// promptStream runs one "go" prompt and streams it to sink.
+func promptStream(agent *agentcore.Agent, sink agentcore.StreamSink) (agentcore.RunResult, error) {
+	input := []agentcore.Message{{Role: agentcore.RoleUser, Content: "go", Directive: true}}
+	return agent.RunNative(context.Background(), agentcore.NativeRun{Input: input, Task: "go", Sink: sink})
 }

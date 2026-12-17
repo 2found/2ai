@@ -265,6 +265,43 @@ func TestDevinResolveModelUIDFromCatalog(t *testing.T) {
 	}
 }
 
+// New lists a Devin account's wire uids through the pool's session token,
+// at the row's base URL (the default origin when it sets none).
+func TestDevinListModelsThroughThePool(t *testing.T) {
+	catalog := writeDevinCatalog(t,
+		devinTestConfig("swe-2-high", "SWE-2", true, "SWE-2", map[string]string{"High": "swe-2-high"}),
+		devinTestConfig("swe-2-low", "SWE-2", false, "SWE-2", map[string]string{"Low": "swe-2-low"}),
+	)
+	var hosts []string
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		hosts = append(hosts, request.URL.Scheme+"://"+request.URL.Host)
+		if request.URL.Path != devinCLIModelsPath {
+			t.Errorf("path = %q", request.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(catalog)), Request: request}, nil
+	})}
+	for _, base := range []string{"", "https://cascade.test/"} {
+		devinCatalogCache.Lock()
+		devinCatalogCache.entries = map[string]devinCatalogCached{}
+		devinCatalogCache.Unlock()
+		pool := &fakeTokenSource{tokens: []OAuthToken{{AccountID: "a", AccessToken: "session"}}}
+		lister, err := New(Spec{Vendor: "devin-agent", BaseURL: base, HTTP: client, TokenSource: pool})
+		if err != nil {
+			t.Fatal(err)
+		}
+		models, err := lister.ListModels(context.Background())
+		if err != nil || len(models) != 2 || models[0].ID != "swe-2-high" || models[1].ID != "swe-2-low" || models[0].ContextWindow != 262144 {
+			t.Fatalf("models=%+v err=%v", models, err)
+		}
+		if len(pool.reports) != 1 || pool.reports[0].err != nil {
+			t.Fatalf("reports = %+v", pool.reports)
+		}
+	}
+	if len(hosts) != 2 || hosts[0] != DevinDefaultBaseURL || hosts[1] != "https://cascade.test" {
+		t.Fatalf("hosts = %v", hosts)
+	}
+}
+
 func TestDevinResolveModelUIDOfflineFallback(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return nil, errors.New("offline")
@@ -496,17 +533,6 @@ func TestDevinPooledStreamRotatesOnAuthFailure(t *testing.T) {
 	}
 	if failures != 1 {
 		t.Fatalf("expected one reported failure, got %d", failures)
-	}
-}
-
-func TestDevinChatDeltaAdapter(t *testing.T) {
-	provider := NewDevinProvider()
-	provider.tok = OAuthToken{AccessToken: "session"}
-	if provider.Name() != VendorDevin || !provider.SupportsTools() {
-		t.Fatal("provider identity")
-	}
-	if provider.baseURL() != DevinDefaultBaseURL {
-		t.Fatalf("base url %q", provider.baseURL())
 	}
 }
 

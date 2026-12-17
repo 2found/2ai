@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 )
 
 // RunController may stop at a settled turn boundary, before another provider
@@ -55,4 +57,29 @@ func (h *ToolHost) controlRun(ctx context.Context, info StepInfo) (string, error
 		}
 	}
 	return "", nil
+}
+
+// runCommands hands each host command to the extension it names, in name
+// order, and collects their results. A command for an extension that takes
+// none is an error.
+func (h *ToolHost) runCommands(ctx context.Context, commands map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	results := make(map[string]json.RawMessage)
+	for _, name := range slices.Sorted(maps.Keys(commands)) {
+		var handler RunCommandHandler
+		for _, ext := range h.exts.all {
+			if ext.Name() == name {
+				handler, _ = ext.(RunCommandHandler)
+				break
+			}
+		}
+		if handler == nil {
+			return results, fmt.Errorf("extension %q does not accept run commands", name)
+		}
+		raw, err := handler.HandleRunCommand(ctx, commands[name])
+		if err != nil {
+			return results, fmt.Errorf("command %s: %w", name, err)
+		}
+		results[name] = raw
+	}
+	return results, nil
 }

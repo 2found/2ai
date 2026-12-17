@@ -170,7 +170,12 @@ func TestNativeLifecycleHostCloseCancelsBlockedStep(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	started := make(chan struct{})
-	a := nativeHostAgent(t, Config{StepGate: func(ctx context.Context, _ int) error { close(started); <-ctx.Done(); return ctx.Err() }})
+	seen := make(chan error, 1)
+	a := nativeHostAgent(t, Config{Hooks: Hooks{TurnStart: []TurnHook{func(ctx context.Context, _ TurnInfo) {
+		close(started)
+		<-ctx.Done()
+		seen <- ctx.Err()
+	}}}})
 	host, err := a.OpenTools(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -190,9 +195,10 @@ func TestNativeLifecycleHostCloseCancelsBlockedStep(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("host close did not cancel lifecycle hook")
 	}
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("step returned %v", err)
+	if err := <-seen; !errors.Is(err, context.Canceled) {
+		t.Fatalf("lifecycle hook saw %v", err)
 	}
+	<-done
 }
 
 func TestNativeLifecycleMetersChildSpendAndEmitsTerminalObserverOnce(t *testing.T) {
@@ -252,46 +258,5 @@ func TestNativeContextHooksPreserveNativeMessagesOnFailure(t *testing.T) {
 				t.Fatalf("native transform lost its last valid view: reports=%d out=%s input=%s", reports, output, input)
 			}
 		})
-	}
-}
-
-type nativeContextTestExtension struct {
-	label     string
-	transform ContextHook
-}
-
-func (e nativeContextTestExtension) Name() string { return e.label }
-func (e nativeContextTestExtension) BeginRun(context.Context, RunInfo) (Extension, error) {
-	return e, nil
-}
-func (e nativeContextTestExtension) TransformNativeContext(ctx context.Context, messages []json.RawMessage) ([]json.RawMessage, error) {
-	return e.transform(ctx, messages)
-}
-
-func TestNativeContextExtensionsComposeAndIsolateFailedMutations(t *testing.T) {
-	ctx := context.Background()
-	var reports []string
-	a := nativeHostAgent(t, Config{
-		Hooks: Hooks{ErrorPolicy: HookThrow, OnError: func(source string, _ error) { reports = append(reports, source) }},
-		Extensions: []ExtensionFactory{
-			nativeContextTestExtension{label: "broken", transform: func(_ context.Context, messages []json.RawMessage) ([]json.RawMessage, error) {
-				messages[0][0] = '!'
-				return nil, errors.New("failed context extension")
-			}},
-			nativeContextTestExtension{label: "reminder", transform: func(_ context.Context, messages []json.RawMessage) ([]json.RawMessage, error) {
-				return append(messages, json.RawMessage(`{"role":"system","content":"run-local reminder"}`)), nil
-			}},
-		},
-	})
-	host, err := a.OpenTools(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer host.Close()
-	input := json.RawMessage(`[{"role":"assistant","content":[{"type":"thinking","thinking":"private","thinkingSignature":"native-signature"}],"opaque":9007199254740993}]`)
-	before := string(input)
-	output := host.TransformContext(ctx, input)
-	if !reflect.DeepEqual(reports, []string{"extension_context[broken]"}) || !strings.Contains(string(output), "run-local reminder") || !strings.Contains(string(output), "9007199254740993") || !strings.Contains(string(output), "native-signature") || string(input) != before {
-		t.Fatalf("extension transform lost context or isolation: reports=%v output=%s", reports, output)
 	}
 }

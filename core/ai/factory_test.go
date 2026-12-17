@@ -2,30 +2,25 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/2found/2ai/core/ai/protocol"
 )
 
-func unwrapWired(t *testing.T, provider Provider) *wired {
+func asLister(t *testing.T, provider ModelLister) *lister {
 	t.Helper()
-	switch value := provider.(type) {
-	case *wired:
-		return value
-	case *wiredKeyProvider:
-		return value.wired
-	default:
-		t.Fatalf("provider wrapper = %T, want wired", provider)
-		return nil
+	l, ok := provider.(*lister)
+	if !ok {
+		t.Fatalf("New returned %T, want *lister", provider)
 	}
+	return l
 }
 
-// New is the one construction path shared by a run and a list-models call, so
-// identity resolution has to be right: an empty ID or Name falls back to the
+// Identity resolution has to be right: an empty ID or Name falls back to the
 // normalized vendor, and aliases collapse before anything downstream sees them.
 func TestNew_ResolvesIdentityFromSpec(t *testing.T) {
 	cases := []struct {
@@ -62,6 +57,12 @@ func TestNew_ResolvesIdentityFromSpec(t *testing.T) {
 			wantID: "9router", wantVendor: "9router", wantName: "9router",
 			wantBaseURL: "https://9router.example/v1",
 		},
+		{
+			name:   "a known gateway gets its default base URL",
+			spec:   Spec{Vendor: "deepseek"},
+			wantID: "deepseek", wantVendor: "deepseek", wantName: "deepseek",
+			wantBaseURL: ProviderDefaultURL("deepseek"),
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -69,174 +70,33 @@ func TestNew_ResolvesIdentityFromSpec(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			if p.ID() != c.wantID || p.Vendor() != c.wantVendor ||
-				p.DisplayName() != c.wantName || p.BaseURL() != c.wantBaseURL {
+			l := asLister(t, p)
+			if l.id != c.wantID || l.vendor != c.wantVendor || l.name != c.wantName || l.baseURL != c.wantBaseURL {
 				t.Fatalf("id=%q vendor=%q name=%q base=%q; want %q/%q/%q/%q",
-					p.ID(), p.Vendor(), p.DisplayName(), p.BaseURL(),
-					c.wantID, c.wantVendor, c.wantName, c.wantBaseURL)
-			}
-			if !p.SupportsTools() {
-				t.Error("SupportsTools() = false; every built-in wire supports tools")
+					l.id, l.vendor, l.name, l.baseURL, c.wantID, c.wantVendor, c.wantName, c.wantBaseURL)
 			}
 		})
 	}
 }
 
-// An unknown vendor with no base URL has nowhere to send its traffic. Failing
-// at construction beats discovering it on the first turn of a run.
-func TestNew_UnknownVendorWithoutBaseURLFails(t *testing.T) {
+// An unknown vendor with no base URL has nowhere to send its traffic, and an
+// OAuth vendor without an account pool has no credential: both fail at
+// construction, which a host reads as "this provider cannot list".
+func TestNew_RefusesWhatCannotList(t *testing.T) {
 	_, err := New(Spec{Vendor: "mystery-gateway"})
-	if err == nil {
-		t.Fatal("unknown vendor without a base URL constructed successfully")
+	if err == nil || !strings.Contains(err.Error(), "base URL") {
+		t.Fatalf("unknown vendor without a base URL: err = %v, want it to name the missing base URL", err)
 	}
-	if !strings.Contains(err.Error(), "base URL") {
-		t.Fatalf("err = %v, want it to name the missing base URL", err)
-	}
-}
-
-// The injected client must reach the *wire* provider, not just be held by the
-// wrapper — otherwise a test server or proxy configured by the caller applies
-// to list-models but silently not to Chat.
-func TestNew_InjectsHTTPClientIntoTheWireProvider(t *testing.T) {
-	client := &http.Client{Timeout: 3 * time.Second}
-
-	for _, vendor := range []string{"openai", VendorOpenAIResponses, "anthropic"} {
-		p, err := New(Spec{Vendor: vendor, BaseURL: "https://gw.example", HTTP: client})
-		if err != nil {
-			t.Fatalf("New(%s): %v", vendor, err)
-		}
-		inner := unwrapWired(t, p).inner
-		var got *http.Client
-		switch w := inner.(type) {
-		case *OpenAIProvider:
-			got = w.HTTP
-		case *OpenAIResponsesProvider:
-			got = w.HTTP
-		case *AnthropicProvider:
-			got = w.HTTP
-		default:
-			t.Fatalf("%s: unexpected wire type %T", vendor, inner)
-		}
-		if got != client {
-			t.Fatalf("%s: wire provider kept its own client, injection did not reach it", vendor)
-		}
-		if vendor == "openai" {
-			w := unwrapWired(t, p)
-			responses, ok := w.modelResponses.(*OpenAIResponsesProvider)
-			if !ok || responses.HTTP != client || responses.StreamHTTP != client {
-				t.Fatalf("openai: Responses peer did not receive injected client: %T %+v", w.modelResponses, responses)
-			}
-		}
-	}
-}
-
-// A refreshed BYO token has to reach the wire provider too; updating only the
-// wrapper leaves every subsequent request authenticating with the dead key.
-func TestWired_UpdateAPIKeyReachesTheWireProvider(t *testing.T) {
-	p, err := New(Spec{Vendor: "openai", APIKey: "old"})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	w := unwrapWired(t, p)
-	p.(protocol.KeyUpdater).UpdateAPIKey("new")
-	if w.APIKey() != "new" {
-		t.Fatalf("wrapper key = %q, want new", w.APIKey())
-	}
-	if inner := w.inner.(*OpenAIProvider); inner.APIKey != "new" {
-		t.Fatalf("wire key = %q, want new", inner.APIKey)
-	}
-	if peer := w.modelResponses.(*OpenAIResponsesProvider); peer.APIKey != "new" {
-		t.Fatalf("Responses peer key = %q, want new", peer.APIKey)
-	}
-	// An empty key is a no-op, not a way to erase the credential.
-	p.(protocol.KeyUpdater).UpdateAPIKey("")
-	if w.APIKey() != "new" {
-		t.Fatalf("empty update erased the key: %q", w.APIKey())
-	}
-
-	responses, err := New(Spec{Vendor: VendorOpenAIResponses, APIKey: "old"})
-	if err != nil {
-		t.Fatalf("New responses: %v", err)
-	}
-	rw := unwrapWired(t, responses)
-	responses.(protocol.KeyUpdater).UpdateAPIKey("new")
-	if inner := rw.inner.(*OpenAIResponsesProvider); inner.APIKey != "new" {
-		t.Fatalf("responses wire key = %q, want new", inner.APIKey)
-	}
-}
-
-// Construction wrappers must preserve optional capabilities exactly. If an
-// OAuth pool accidentally looks like a KeyUpdater, agentcore will resolve a
-// static key before every turn and can fail a healthy pooled request closed.
-func TestNewPreservesKeyUpdaterCapability(t *testing.T) {
-	static, err := New(Spec{Vendor: "openai", APIKey: "key"})
-	if err != nil {
-		t.Fatalf("New static provider: %v", err)
-	}
-	if _, ok := static.(protocol.KeyUpdater); !ok {
-		t.Fatalf("static provider %T does not expose KeyUpdater", static)
-	}
-
-	oauth, err := New(Spec{
-		Vendor: VendorClaudeCode,
-		TokenSource: &fakeTokenSource{tokens: []OAuthToken{{
-			AccountID: "account-1", AccessToken: "token-1",
-		}}},
-	})
-	if err != nil {
-		t.Fatalf("New OAuth provider: %v", err)
-	}
-	if _, ok := oauth.(protocol.KeyUpdater); ok {
-		t.Fatalf("OAuth provider %T unexpectedly exposes KeyUpdater", oauth)
-	}
-}
-
-func TestNewThreadsOpenAICompatDialect(t *testing.T) {
-	provider, err := New(Spec{Vendor: "openai", APIKey: "k", Compat: Compat{
-		MaxTokensField: "max_completion_tokens", SupportsTools: true,
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := unwrapWired(t, provider)
-	request := w.inner.(*OpenAIProvider).encode(protocol.ChatRequest{Model: "reasoning", MaxTokens: 2048})
-	if request.MaxCompletionTokens != 2048 || request.MaxTokens != 0 {
-		t.Fatalf("request = %+v, want max_completion_tokens", request)
-	}
-}
-
-func TestWiredSelectsResponsesByDiscoveredModelMetadata(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"data":[
-			{"id":"gpt-responses","supports_stateful_responses":true},
-			{"id":"gpt-chat","supports_stateful_responses":false},
-			{"id":"gpt-unknown"}
-		]}`))
-	}))
-	defer srv.Close()
-
-	p, err := New(Spec{Vendor: "openai", APIKey: "sk-test", BaseURL: srv.URL, HTTP: srv.Client()})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if _, err := p.ListModels(context.Background()); err != nil {
-		t.Fatalf("ListModels: %v", err)
-	}
-	wired := unwrapWired(t, p)
-	responses, ok := wired.providerForModel("gpt-responses").(*OpenAIResponsesProvider)
-	if !ok || responses.Name() != "openai" {
-		t.Fatalf("responses model provider = %T name=%q", wired.providerForModel("gpt-responses"), wired.providerForModel("gpt-responses").Name())
-	}
-	for _, model := range []string{"gpt-chat", "gpt-unknown", "not-listed"} {
-		if _, ok := wired.providerForModel(model).(*OpenAIProvider); !ok {
-			t.Fatalf("%s provider = %T, want conservative chat wire", model, wired.providerForModel(model))
+	for _, vendor := range []string{VendorClaudeCode, VendorOpenAICodex, VendorGoogleAntigravity, VendorDevin, VendorXaiOAuth, "codex"} {
+		if _, err := New(Spec{Vendor: vendor}); err == nil || !strings.Contains(err.Error(), "TokenSource") {
+			t.Fatalf("%s without a pool: err = %v, want TokenSource error", vendor, err)
 		}
 	}
 }
 
 // With no explicit base URL each vendor must fall back to its own default;
 // sharing one fallback would send Anthropic traffic to OpenAI's host.
-func TestWired_EffectiveBaseURLPerVendor(t *testing.T) {
+func TestNew_EffectiveBaseURLPerVendor(t *testing.T) {
 	want := map[string]string{
 		"openai":              defaultOpenAIBaseURL,
 		VendorOpenAIResponses: defaultOpenAIBaseURL,
@@ -248,20 +108,20 @@ func TestWired_EffectiveBaseURLPerVendor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New(%s): %v", vendor, err)
 		}
-		if got := unwrapWired(t, p).effectiveBaseURL(); got != url {
+		if got := asLister(t, p).effectiveBaseURL(); got != url {
 			t.Fatalf("%s effective base = %q, want %q", vendor, got, url)
 		}
 	}
 	// An explicit base URL always wins over the vendor default.
 	p, _ := New(Spec{Vendor: "openai", BaseURL: "https://gw.example/v1"})
-	if got := unwrapWired(t, p).effectiveBaseURL(); got != "https://gw.example/v1" {
+	if got := asLister(t, p).effectiveBaseURL(); got != "https://gw.example/v1" {
 		t.Fatalf("explicit base URL was ignored: %q", got)
 	}
 }
 
 // ListModels stamps provider identity onto every model so a collection can route
 // a model id back to its owner. An unstamped row is unroutable.
-func TestWired_ListModelsStampsProviderIdentity(t *testing.T) {
+func TestListModelsStampsProviderIdentity(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
 			t.Errorf("Authorization = %q, want the spec's key", got)
@@ -289,28 +149,110 @@ func TestWired_ListModelsStampsProviderIdentity(t *testing.T) {
 	}
 }
 
-// CollectionFromSpecs is the shared construction path for the workspace API, so
-// a bad spec must fail the whole build rather than yield a half-registered
-// collection that looks fine until the missing provider is routed to.
-func TestCollectionFromSpecs_RegistersAllOrFails(t *testing.T) {
-	col, err := CollectionFromSpecs([]Spec{
-		{ID: "a", Vendor: "openai"},
-		{ID: "b", Vendor: "anthropic"},
-	})
+// A Chat Completions vendor's Compat decides whether its models take tools;
+// the other wires always carry them.
+func TestListModelsToolsFollowTheVendorsCompat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Write([]byte(`{"data":[{"id":"claude-x"}]}`))
+			return
+		}
+		w.Write([]byte(`{"data":[{"id":"m"}]}`))
+	}))
+	defer srv.Close()
+	noTools := Compat{MaxTokensField: "max_tokens"}
+	for _, tc := range []struct {
+		vendor string
+		compat Compat
+		want   protocol.CapabilitySupport
+	}{
+		{"openai", noTools, protocol.CapabilityUnsupported},
+		{"openai", Compat{}, protocol.CapabilitySupported},
+		{"9router", noTools, protocol.CapabilityUnsupported},
+		{"deepseek", DefaultCompat(), protocol.CapabilitySupported},
+		{VendorOpenAIResponses, noTools, protocol.CapabilitySupported},
+		{"anthropic", noTools, protocol.CapabilitySupported},
+	} {
+		p, err := New(Spec{Vendor: tc.vendor, BaseURL: srv.URL, HTTP: srv.Client(), Compat: tc.compat})
+		if err != nil {
+			t.Fatalf("New(%s): %v", tc.vendor, err)
+		}
+		models, err := p.ListModels(context.Background())
+		if err != nil || len(models) != 1 {
+			t.Fatalf("%s: models=%+v err=%v", tc.vendor, models, err)
+		}
+		if got := models[0].Capabilities.Tools; got != tc.want {
+			t.Fatalf("%s %+v: tools = %q, want %q", tc.vendor, tc.compat, got, tc.want)
+		}
+	}
+}
+
+// Each OAuth vendor lists through its own endpoint with a token drawn from the
+// account pool, and reports the outcome back so a dead account rotates out.
+func TestListModelsOAuthVendorsUseThePool(t *testing.T) {
+	for _, tc := range []struct {
+		vendor, method, path, body, want string
+	}{
+		{VendorClaudeCode, http.MethodGet, "/v1/models", `{"data":[{"id":"claude-opus-4-8"}]}`, "claude-opus-4-8"},
+		{VendorOpenAICodex, http.MethodGet, "/codex/models", `{"models":[{"slug":"gpt-5.5","context_window":272000}]}`, "gpt-5.5"},
+		{VendorGoogleAntigravity, http.MethodPost, "/v1internal:fetchAvailableModels", `{"models":{"gemini-3-pro":{"maxTokens":1048576}}}`, "gemini-3-pro"},
+		{VendorXaiOAuth, http.MethodGet, "/models", `{"data":[{"id":"grok-5"}]}`, "grok-5"},
+	} {
+		t.Run(tc.vendor, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != tc.method || r.URL.Path != tc.path {
+					http.NotFound(w, r)
+					return
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer pooled" {
+					t.Errorf("Authorization = %q, want the pooled token", got)
+				}
+				w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			pool := &fakeTokenSource{tokens: []OAuthToken{{AccountID: "a", AccessToken: "pooled", ProjectID: "p"}}}
+			p, err := New(Spec{ID: "row", Vendor: tc.vendor, BaseURL: srv.URL, HTTP: srv.Client(), TokenSource: pool})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			models, err := p.ListModels(context.Background())
+			if err != nil || len(models) != 1 || models[0].ID != tc.want || models[0].ProviderVendor != tc.vendor {
+				t.Fatalf("models=%+v err=%v, want %s", models, err, tc.want)
+			}
+			if models[0].Capabilities.Tools != protocol.CapabilitySupported {
+				t.Fatalf("tools = %q, want supported", models[0].Capabilities.Tools)
+			}
+			if pool.acquireN != 1 || len(pool.reports) != 1 || pool.reports[0].err != nil {
+				t.Fatalf("pool acquire=%d reports=%+v, want one clean report", pool.acquireN, pool.reports)
+			}
+		})
+	}
+}
+
+// A refused list call reports its error to the pool; an empty pool surfaces as
+// a provider error without a request.
+func TestListModelsOAuthFailuresReachThePool(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "revoked", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	pool := &fakeTokenSource{tokens: []OAuthToken{{AccountID: "a", AccessToken: "dead"}}}
+	p, err := New(Spec{Vendor: VendorOpenAICodex, BaseURL: srv.URL, HTTP: srv.Client(), TokenSource: pool})
 	if err != nil {
-		t.Fatalf("CollectionFromSpecs: %v", err)
+		t.Fatal(err)
 	}
-	if got := len(col.Providers()); got != 2 {
-		t.Fatalf("registered %d providers, want 2", got)
+	_, err = p.ListModels(context.Background())
+	var providerErr *protocol.ProviderError
+	if !errors.As(err, &providerErr) || providerErr.Status != http.StatusUnauthorized {
+		t.Fatalf("err = %v, want 401 provider error", err)
 	}
-	if _, ok := col.Get("b"); !ok {
-		t.Fatal("provider b was not registered under its spec ID")
+	if len(pool.reports) != 1 || pool.reports[0].err == nil {
+		t.Fatalf("reports = %+v, want the failure reported", pool.reports)
 	}
 
-	if _, err := CollectionFromSpecs([]Spec{
-		{ID: "a", Vendor: "openai"},
-		{ID: "bad", Vendor: "mystery-gateway"}, // no base URL
-	}); err == nil {
-		t.Fatal("a spec that cannot construct did not fail the collection")
+	empty := &fakeTokenSource{acquireEr: errors.New("no usable account")}
+	p, _ = New(Spec{Vendor: VendorClaudeCode, TokenSource: empty})
+	if _, err := p.ListModels(context.Background()); !errors.As(err, &providerErr) || !strings.Contains(err.Error(), "no usable account") {
+		t.Fatalf("empty pool err = %v, want provider error", err)
 	}
 }

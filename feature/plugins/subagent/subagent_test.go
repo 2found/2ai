@@ -2,9 +2,10 @@ package subagent_test
 
 import (
 	"context"
-	"github.com/2found/2ai/core/ai"
 	"strings"
 	"testing"
+
+	"github.com/2found/2ai/core/ai"
 
 	"github.com/2found/2ai/core/agentcore"
 	"github.com/2found/2ai/feature/plugins/subagent"
@@ -198,7 +199,7 @@ func TestSubagentRoutesToNamedDelegate(t *testing.T) {
 		Model:          "faux-1",
 		Tools:          agentcore.NewToolSet(),
 		Policy:         agentcore.NewAllowList(subagent.ToolSpawnSubagent),
-		Extensions: []agentcore.ExtensionFactory{subagent.To(subagent.Delegate{
+		Extensions: []agentcore.ExtensionFactory{subagent.Plugin{Delegates: []subagent.Delegate{{
 			Name:        "Writer",
 			Description: "drafts prose",
 			Run: func(ctx context.Context, task string, sink agentcore.StreamSink) (string, agentcore.Usage, error) {
@@ -206,7 +207,7 @@ func TestSubagentRoutesToNamedDelegate(t *testing.T) {
 				gotDepth = agentcore.DelegationDepth(ctx)
 				return "chapter 3 summary", agentcore.Usage{InputTokens: 7, OutputTokens: 3, CostUSD: 0.01}, nil
 			},
-		})},
+		}}}},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

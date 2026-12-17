@@ -144,7 +144,7 @@ func TestPromptStreamEmitsTokens(t *testing.T) {
 
 	var tokens strings.Builder
 	var toolEvents int
-	res, err := agent.PromptStream(context.Background(), "run a query", func(ev StreamEvent) {
+	res, err := promptStream(agent, context.Background(), "run a query", func(ev StreamEvent) {
 		switch ev.Type {
 		case StreamToken:
 			tokens.WriteString(ev.Token)
@@ -499,82 +499,6 @@ func TestSteeringInjectedBeforeNextTurn(t *testing.T) {
 	}
 }
 
-// TestFollowUpRestartsLoop verifies a follow-up queued after the final answer
-// restarts the loop instead of ending the run.
-func TestFollowUpRestartsLoop(t *testing.T) {
-	followRecorder := &nativeRecorder{}
-	faux := recordedNativeProvider(followRecorder,
-		AssistantText("first answer"),
-		AssistantText("second answer"),
-	)
-	var sent bool
-	agent, err := New(Config{
-		NativeProvider: faux,
-		Model:          "test",
-		GetFollowUpMessages: func(context.Context) []Message {
-			if sent {
-				return nil
-			}
-			sent = true
-			return []Message{{Role: RoleUser, Content: "now do the next thing"}}
-		},
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	res, err := agent.Prompt(context.Background(), "start")
-	if err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-	if res.Final != "second answer" {
-		t.Fatalf("loop did not restart on follow-up: final=%q turns=%d", res.Final, res.Turns)
-	}
-	if res.Turns != 2 {
-		t.Fatalf("expected 2 turns after one follow-up, got %d", res.Turns)
-	}
-	// The follow-up must have entered the second request.
-	var seen bool
-	recorded := followRecorder.all()
-	if len(recorded) > 1 {
-		for _, m := range recorded[1].Messages {
-			if strings.Contains(m.Content, "now do the next thing") {
-				seen = true
-			}
-		}
-	}
-	if !seen {
-		t.Fatalf("follow-up not present in restarted turn: %+v", recorded)
-	}
-}
-
-// TestFollowUpRespectsMaxTurns verifies an always-on follow-up queue cannot loop
-// past the turn budget.
-func TestFollowUpRespectsMaxTurns(t *testing.T) {
-	faux := scriptedNativeProvider() // exhaustion returns an empty stop answer
-	limits := DefaultLimits()
-	limits.MaxTurns = 3
-	agent, err := New(Config{
-		NativeProvider: faux,
-		Model:          "test",
-		Limits:         &limits,
-		GetFollowUpMessages: func(context.Context) []Message {
-			return []Message{{Role: RoleUser, Content: "again"}}
-		},
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	res, err := agent.Prompt(context.Background(), "start")
-	if err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-	// The run gets one tool-free wrap-up turn past the ceiling, then stops.
-	if res.Turns > 4 || res.StopReason != "max_turns" {
-		t.Fatalf("follow-up loop ignored budget: turns=%d stop=%q", res.Turns, res.StopReason)
-	}
-}
-
 // noopTool is a permitted do-nothing tool used to keep the loop alive for a turn.
 type noopTool struct{}
 
@@ -604,7 +528,7 @@ func TestLifecycleEventOrder(t *testing.T) {
 
 	var events []StreamEventType
 	sink := func(ev StreamEvent) { events = append(events, ev.Type) }
-	if _, err := agent.PromptStream(context.Background(), "go", sink); err != nil {
+	if _, err := promptStream(agent, context.Background(), "go", sink); err != nil {
 		t.Fatalf("PromptStream: %v", err)
 	}
 
@@ -687,7 +611,7 @@ func TestFailureMessageSynthesizedOnProviderError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	res, err := agent.PromptStream(context.Background(), "go", sink)
+	res, err := promptStream(agent, context.Background(), "go", sink)
 	if err == nil {
 		t.Fatalf("a provider error must surface to the caller")
 	}

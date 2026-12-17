@@ -268,13 +268,27 @@ type RetryPolicy struct {
 	MaxAttempts int           // total attempts per rung, including the first (>=1)
 	BaseDelay   time.Duration // first backoff; doubles each attempt
 	MaxDelay    time.Duration // cap on any single backoff
+	// LastRungAttempts is the budget of the last rung, where no fallback is
+	// left and a failure ends the run. Zero, or less than MaxAttempts, means
+	// MaxAttempts: a policy a host builds keeps its count unless it sets this.
+	LastRungAttempts int
 }
 
 // DefaultRetryPolicy is a conservative same-rung backoff: three attempts with
 // exponential delay capped at a few seconds, enough to ride out a brief 429/503
-// without stalling a run.
+// before escalating. The last rung has nowhere to escalate, so it keeps trying
+// for about half a minute: a provider outage of a few seconds otherwise ended
+// long runs (and every run of a host with one provider).
 func DefaultRetryPolicy() RetryPolicy {
-	return RetryPolicy{MaxAttempts: 3, BaseDelay: 500 * time.Millisecond, MaxDelay: 8 * time.Second}
+	return RetryPolicy{MaxAttempts: 3, BaseDelay: 500 * time.Millisecond, MaxDelay: 8 * time.Second, LastRungAttempts: 8}
+}
+
+// ForLastRung is the policy of a rung no fallback follows.
+func (rp RetryPolicy) ForLastRung() RetryPolicy {
+	if rp.LastRungAttempts > rp.MaxAttempts {
+		rp.MaxAttempts = rp.LastRungAttempts
+	}
+	return rp
 }
 
 // NextDelay applies the host's same-rung retry contract to a completed attempt

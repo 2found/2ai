@@ -3,7 +3,6 @@ package ai
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -57,8 +56,7 @@ func setOptionalBearerAuth(req *http.Request, apiKey string) {
 // uses DefaultChatTimeout.
 //
 // Exported so a caller that knows its own latency envelope can size the cap
-// itself and assign it to the provider's HTTP field, rather than inheriting a
-// default chosen for the slowest case.
+// itself rather than inheriting a default chosen for the slowest case.
 func NewChatHTTPClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = DefaultChatTimeout
@@ -76,28 +74,6 @@ func NewStreamHTTPClient(timeout time.Duration) *http.Client {
 	c := NewChatHTTPClient(timeout)
 	c.Transport.(*http.Transport).ResponseHeaderTimeout = DefaultResponseHeaderTimeout
 	return c
-}
-
-// describeReadErr names which deadline actually killed a body read. Go reports
-// both as the same string — "context deadline exceeded (Client.Timeout or
-// context cancellation while reading body)" — which is useless when you are
-// trying to work out whether the caller gave up or we hung up on a healthy
-// stream. The two have opposite fixes, so say which one it was, and for our own
-// deadline say what it was set to.
-func describeReadErr(ctx context.Context, client *http.Client, readErr error) string {
-	if readErr == nil {
-		return ""
-	}
-	// The caller's context wins: if it is already done, its deadline is what the
-	// transport observed, whatever the client cap happens to be.
-	if cerr := ctx.Err(); cerr != nil {
-		return fmt.Sprintf("caller context ended mid-body (%v)", cerr)
-	}
-	if isTimeout(readErr) && client != nil && client.Timeout > 0 {
-		return fmt.Sprintf("client timeout of %s elapsed mid-body; raise it for long "+
-			"generations (ai.NewChatHTTPClient) — the model was still streaming", client.Timeout)
-	}
-	return readErr.Error()
 }
 
 // isTimeout reports whether err is a deadline expiry rather than a severed

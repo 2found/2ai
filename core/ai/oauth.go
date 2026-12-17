@@ -7,8 +7,8 @@ import (
 
 // OAuth vendor ids: subscription providers whose credential is a pool of
 // OAuth accounts (many logins per provider row) rather than a single API key.
-// The vendor id is the provider row's `vendor` column and the wire client's
-// identity — it is NOT the API-key vendor it resembles on the wire
+// The vendor id is the provider row's `vendor` column and the native model's
+// provider identity — it is NOT the API-key vendor it resembles on the wire
 // (claude-code speaks the Anthropic Messages API but authenticates with a
 // Bearer grant, not x-api-key).
 const (
@@ -19,13 +19,6 @@ const (
 	VendorXaiOAuth          = "xai-oauth"
 )
 
-// OAuthPoolKey is the sentinel ResolveWorkspaceRun puts in the per-tier key
-// map for an OAuth vendor. It is never sent on the wire — pooled providers
-// ignore their static key and pull a live access token from their TokenSource
-// per request — but it must be non-empty so the run path's "flash key
-// configured" gate treats a pooled provider as configured.
-const OAuthPoolKey = "oauth-pool"
-
 // IsOAuthVendor reports whether vendor is one of the subscription/OAuth pool
 // vendors. Such a provider row has no api_key; it owns a pool of accounts in
 // workspace_provider_accounts.
@@ -33,8 +26,8 @@ func IsOAuthVendor(vendor string) bool {
 	return NormalizeOAuthVendor(vendor) != ""
 }
 
-// OAuthToken is one acquired account credential, handed to a wire client for a
-// single request. The extra identity fields ride along because the wires need
+// OAuthToken is one acquired account credential, handed to a native transport
+// for a single request. The extra identity fields ride along because the wires need
 // them: Codex sends AccountID as the chatgpt-account-id header, Antigravity
 // puts ProjectID in the request envelope.
 type OAuthToken struct {

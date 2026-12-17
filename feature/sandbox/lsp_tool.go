@@ -43,10 +43,6 @@ type LSPTool struct {
 	instance   string
 }
 
-func NewLSPTool(sb agentcore.Sandbox, workspace *Workspace, config LSPConfig) (*LSPTool, error) {
-	return NewLSPToolWithRegistry(sb, workspace, nil, "", config)
-}
-
 func NewLSPToolWithRegistry(sb agentcore.Sandbox, workspace *Workspace, registry *LSPSessionRegistry, namespace string, config LSPConfig) (*LSPTool, error) {
 	if workspace == nil {
 		return nil, fmt.Errorf("lsp requires an agent workspace")

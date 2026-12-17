@@ -31,10 +31,10 @@
 // is unlikely to obey a byte-identical repeat of it, so the second and later
 // nudges state the contract far more mechanically than the first.
 //
-// The goal STRING is durable state the loop owns: it writes the EntryGoal record
-// and recovers it on resume, then hands it to this plugin as RunInfo.Goal. So a
-// crashed run comes back gated even when the resuming caller could not re-supply
-// the condition, without this package ever writing to the log.
+// The goal STRING is run state the loop owns: it stores the condition in the
+// native checkpoint and restores it on resume, then hands it to this plugin as
+// RunInfo.Goal. So a resumed run comes back gated even when the resuming caller
+// could not re-supply the condition, without this package writing any state.
 //
 // # Composition order
 //
@@ -100,18 +100,6 @@ type Plugin struct {
 	Store *Store
 }
 
-// Until gates the run on a condition.
-func Until(condition string) Plugin { return Plugin{Goal: condition} }
-
-// UntilRevisable gates the run on a condition the AGENT may restate, with the
-// reason recorded, when the work shows that condition to be wrong. The returned
-// Store is the audit trail: Revisions() holds every condition the run has held,
-// in order, each with the justification the model gave for changing it.
-func UntilRevisable(condition string) (Plugin, *Store) {
-	st := NewStore(condition)
-	return Plugin{Goal: condition, Revisable: true, Store: st}, st
-}
-
 // Name identifies the plugin and the extension it installs.
 func (Plugin) Name() string { return "goal" }
 
@@ -127,7 +115,7 @@ func (p Plugin) Register(r *agentcore.Registry) error {
 		}
 	}
 	// The extension is added even with no configured goal, because a RESUMED
-	// run gets its condition from the durable log rather than from this field —
+	// run gets its condition from the checkpoint rather than from this field —
 	// the caller that restarts a crashed run usually cannot re-supply it. An
 	// extension installed for a run that turns out to be ungated declines at
 	// BeginRun and costs nothing; one that was never installed cannot gate a
@@ -141,7 +129,7 @@ func (p Plugin) Register(r *agentcore.Registry) error {
 // put in the prompt.
 //
 // The condition comes from RunInfo, not from p.Goal: on a resume the loop
-// recovers it from the durable log, and a plugin that trusted its own field
+// recovers it from the checkpoint, and a plugin that trusted its own field
 // would come back ungated exactly when gating matters most.
 func (p Plugin) BeginRun(_ context.Context, info agentcore.RunInfo) (agentcore.Extension, error) {
 	if info.Goal == "" {
@@ -164,7 +152,7 @@ func (p Plugin) BeginRun(_ context.Context, info agentcore.RunInfo) (agentcore.E
 		// Update, because this is not a revision — the loop read this condition
 		// OUT of the log. Marking it pending would have the resumed run's first
 		// turn drain it and announce a goal change that never happened.
-		store.adopt(info.Goal, "recovered from the durable log")
+		store.adopt(info.Goal, "recovered from the checkpoint")
 	}
 	g := &gateRun{store: store, revisable: p.Revisable, lifecycle: p.Lifecycle, newTaskOnInput: p.NewTaskOnInput}
 	if p.Lifecycle {

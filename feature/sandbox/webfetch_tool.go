@@ -103,16 +103,6 @@ func NewWebFetchTool(sb agentcore.Sandbox, ws *Workspace, options ...WebFetchOpt
 
 type WebFetchOption func(*WebFetchTool)
 
-// WithWebFetchSaveMaxBytes bounds a document saved with save_as
-// (DefaultSaveMaxBytes when unset). Values <= 0 leave the default.
-func WithWebFetchSaveMaxBytes(n int64) WebFetchOption {
-	return func(t *WebFetchTool) {
-		if n > 0 {
-			t.saveMaxBytes = n
-		}
-	}
-}
-
 // WithWebFetchTimeout sets the host fetch deadline; zero leaves cancellation to the caller.
 func WithWebFetchTimeout(timeout time.Duration) WebFetchOption {
 	return func(t *WebFetchTool) {

@@ -23,9 +23,9 @@ func (failingSpillStore) ReadText(context.Context, string, int, int) (SpillSlice
 	return SpillSlice{}, ErrSpillNotFound
 }
 
-func begin(t *testing.T, p Plugin, session string) *spillRun {
+func begin(t *testing.T, p Plugin) *spillRun {
 	t.Helper()
-	ext, err := p.BeginRun(context.Background(), agentcore.RunInfo{SessionID: session, Limits: agentcore.DefaultLimits()})
+	ext, err := p.BeginRun(context.Background(), agentcore.RunInfo{Limits: agentcore.DefaultLimits()})
 	if err != nil {
 		t.Fatalf("BeginRun: %v", err)
 	}
@@ -37,7 +37,7 @@ func begin(t *testing.T, p Plugin, session string) *spillRun {
 
 func newTestPolicy(t *testing.T, max int) *spillRun {
 	t.Helper()
-	return begin(t, Plugin{Store: NewMemorySpillStore(), MaxInlineBytes: max}, "sess-1")
+	return begin(t, Plugin{Store: NewMemorySpillStore(), MaxInlineBytes: max})
 }
 
 // bound reproduces exactly what the loop does with a tool result: ask the
@@ -67,7 +67,7 @@ func TestSpill_UnderCapIsUntouched(t *testing.T) {
 func TestSpill_OversizedIsSavedWholeAndPreviewFitsCap(t *testing.T) {
 	const cap = 400
 	store := NewMemorySpillStore()
-	p := begin(t, Plugin{Store: store, MaxInlineBytes: cap}, "sess-1")
+	p := begin(t, Plugin{Store: store, MaxInlineBytes: cap})
 
 	full := strings.Repeat("A", 2000) + "TAIL_MARKER"
 	out, loc := bound(p, agentcore.ToolCall{ID: "c1", Name: "run_sql"}, full)
@@ -163,7 +163,7 @@ func parseInt(s string, out *int) (int, error) {
 }
 
 func TestSpill_SaveFailureFallsBackToTruncation(t *testing.T) {
-	p := begin(t, Plugin{Store: failingSpillStore{}, MaxInlineBytes: 300}, "sess-1")
+	p := begin(t, Plugin{Store: failingSpillStore{}, MaxInlineBytes: 300})
 	full := strings.Repeat("C", 4000)
 	out, loc := bound(p, agentcore.ToolCall{ID: "c1", Name: "run_sql"}, full)
 
@@ -214,9 +214,9 @@ func TestSpill_PreviewNeverSplitsARune(t *testing.T) {
 	}
 }
 
-func TestSpill_ReadToolPagesAndFencesBySession(t *testing.T) {
+func TestSpill_ReadToolPagesAndFencesByStore(t *testing.T) {
 	store := NewMemorySpillStore()
-	p := begin(t, Plugin{Store: store, MaxInlineBytes: 300}, "sess-1")
+	p := begin(t, Plugin{Store: store, MaxInlineBytes: 300})
 	full := strings.Repeat("F", 3000) + "END"
 	_, loc := bound(p, agentcore.ToolCall{ID: "c1", Name: "run_sql"}, full)
 
@@ -243,8 +243,9 @@ func TestSpill_ReadToolPagesAndFencesBySession(t *testing.T) {
 		t.Fatalf("tail read wrong: %q", got)
 	}
 
-	// The fence: another session's run cannot read this locator.
-	other := begin(t, Plugin{Store: store, MaxInlineBytes: 300}, "sess-2")
+	// The fence is the store: a run on another conversation's store cannot
+	// read this locator.
+	other := begin(t, Plugin{Store: NewMemorySpillStore(), MaxInlineBytes: 300})
 	args, _ = json.Marshal(map[string]any{"locator": loc})
 	if _, err := (&readSpillTool{policy: other}).Run(context.Background(), string(args)); !errors.Is(err, ErrSpillNotFound) {
 		t.Fatalf("cross-session read must be not-found, got %v", err)
@@ -276,7 +277,7 @@ func TestSpill_DeclinesRunItCannotServe(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ext, err := tc.plugin.BeginRun(context.Background(), agentcore.RunInfo{SessionID: "s", Limits: tc.limits})
+			ext, err := tc.plugin.BeginRun(context.Background(), agentcore.RunInfo{Limits: tc.limits})
 			if err != nil {
 				t.Fatalf("declining is not an error: %v", err)
 			}
