@@ -159,11 +159,7 @@ func (h hostFS) ReadFile(ctx context.Context, rel string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	data, err := root.ReadFile(clean)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	return data, err
+	return readRegular(ctx, root, clean)
 }
 
 // WriteFile replaces rel atomically: the content goes to a temp file in the
@@ -302,15 +298,11 @@ func (h hostFS) ReadRange(ctx context.Context, rel string, offset int64, limit i
 		return nil, "", err
 	}
 	defer root.Close()
-	f, err := root.Open(clean)
+	f, before, err := openRegular(root, clean)
 	if err != nil {
 		return nil, "", err
 	}
 	defer f.Close()
-	before, err := f.Stat()
-	if err != nil {
-		return nil, "", err
-	}
 	if !before.Mode().IsRegular() {
 		return nil, "", fmt.Errorf("read range requires a regular file")
 	}
@@ -375,6 +367,9 @@ const (
 	// an ordinary shell failure.
 	fsExitNotFound = 2
 	fsExitOverflow = 3
+	// fsExitNotRegular reports a pipe, device or directory where a file was
+	// named, refused before any command that would block opening it.
+	fsExitNotRegular = 4
 )
 
 // sandboxFS runs the file tools' I/O inside the sandbox, with the workspace
@@ -436,9 +431,19 @@ func (s sandboxFS) ReadFile(ctx context.Context, rel string) ([]byte, error) {
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("%s: %w", rel, fs.ErrNotExist)
+		return nil, s.unreadable(ctx, rel)
 	}
 	return out, nil
+}
+
+// unreadable says why ReadEach skipped rel: a pipe, device or directory is named
+// as such, anything else keeps the not-exist error the caller has always seen.
+func (s sandboxFS) unreadable(ctx context.Context, rel string) error {
+	res, err := s.exec(ctx, agentcore.SandboxExec{Argv: []string{"/bin/sh", "-c", `[ -e "$1" ] && [ ! -f "$1" ] && exit 4; exit 2`, "sh", rel}})
+	if err == nil && res.ExitCode == fsExitNotRegular {
+		return notRegularError(rel)
+	}
+	return fmt.Errorf("%s: %w", rel, fs.ErrNotExist)
 }
 
 func (s sandboxFS) WriteFile(ctx context.Context, rel string, data []byte) error {
@@ -452,6 +457,7 @@ func (s sandboxFS) WriteFile(ctx context.Context, rel string, data []byte) error
 	// symlink at the target is refused, never written through.
 	const script = `p="$1"
 [ -L "$p" ] && { echo "refusing to follow symlink" >&2; exit 1; }
+[ ! -e "$p" ] || [ -f "$p" ] || exit 4
 d=$(dirname "$p"); t="$d/.$(basename "$p").tmp-$$"
 mkdir -p "$d" || exit 1
 if [ -f "$p" ]; then cp -p "$p" "$t" || exit 1; fi
@@ -469,6 +475,9 @@ cat > "$t" && mv -f "$t" "$p" || { rm -f "$t"; exit 1; }`
 	})
 	if err != nil {
 		return err
+	}
+	if res.ExitCode == fsExitNotRegular {
+		return notRegularError(rel)
 	}
 	if res.ExitCode != 0 {
 		return sandboxCmdErr("write", res)
@@ -530,6 +539,8 @@ func (s sandboxFS) ReadRange(ctx context.Context, rel string, offset int64, limi
 		return nil, "", err
 	}
 	const script = `p="$1"
+[ -e "$p" ] || exit 2
+[ -f "$p" ] || exit 4
 if command -v sha256sum >/dev/null 2>&1; then sha256sum "$p" | cut -c1-16
 else shasum -a 256 "$p" | cut -c1-16; fi
 dd if="$p" bs=1 skip="$2" count="$3" 2>/dev/null`
@@ -537,7 +548,13 @@ dd if="$p" bs=1 skip="$2" count="$3" 2>/dev/null`
 	if err != nil {
 		return nil, "", err
 	}
-	if res.ExitCode != 0 {
+	switch res.ExitCode {
+	case 0:
+	case fsExitNotFound:
+		return nil, "", fmt.Errorf("%s: %w", rel, fs.ErrNotExist)
+	case fsExitNotRegular:
+		return nil, "", notRegularError(rel)
+	default:
 		return nil, "", sandboxCmdErr("read range", res)
 	}
 	hash, data, ok := strings.Cut(res.Stdout, "\n")

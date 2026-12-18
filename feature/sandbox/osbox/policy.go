@@ -181,7 +181,7 @@ func writableFolder(entry string) (string, bool) {
 // the repository; commits are made by the host. Nothing when .git is a
 // directory (an ordinary clone) or absent.
 func gitReadRoots(root string) []string {
-	data, err := os.ReadFile(filepath.Join(root, ".git"))
+	data, err := readPointer(filepath.Join(root, ".git"))
 	if err != nil {
 		return nil
 	}
@@ -197,12 +197,12 @@ func gitReadRoots(root string) []string {
 	// The pointer is the workspace's own file, which a command in a plain
 	// scratch could write: follow it only to a real worktree folder, one whose
 	// gitdir file names this workspace back. Anything else grants no read.
-	back, err := os.ReadFile(filepath.Join(dir, "gitdir"))
+	back, err := readPointer(filepath.Join(dir, "gitdir"))
 	if err != nil || realPath(filepath.Dir(strings.TrimSpace(string(back)))) != realPath(root) {
 		return nil
 	}
 	out := []string{dir}
-	if raw, err := os.ReadFile(filepath.Join(dir, "commondir")); err == nil {
+	if raw, err := readPointer(filepath.Join(dir, "commondir")); err == nil {
 		common := strings.TrimSpace(string(raw))
 		if !filepath.IsAbs(common) {
 			common = filepath.Join(dir, common)

@@ -60,6 +60,12 @@ func filterIgnored(ctx context.Context, filesystem workspaceFS, files []string, 
 			return nil, fmt.Errorf("%s exceeds 64KB ignore-rule cap; narrow the workspace", name)
 		}
 		data, err := filesystem.ReadFile(ctx, name)
+		if isNotRegular(err) {
+			// A pipe or device named .gitignore holds no rules; it must not
+			// make every search under it fail.
+			cache[dir] = nil
+			return nil, nil
+		}
 		if err != nil {
 			return nil, err
 		}

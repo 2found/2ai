@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A file tool never blocks on a named pipe or a device.** A model with a shell could `mkfifo x` in its workspace and then `read`, `edit` or `write` it; opening a FIFO for reading waits inside `openat` until something opens the other end, past any context or tool deadline, and that hung the host process. `hostFS` now opens every workspace file it reads through one helper (`O_NONBLOCK`, then `fstat` on the open handle, never on the path) and refuses any kind that is not a regular file or a directory with "`<path>` is not a regular file"; `ReadFile`, `ReadRange` and `ReadEach` use it. The sandbox substrate's read and write scripts test `[ -f ]` first, so a pipe there fails at once rather than at the exec timeout (a swap between test and open still waits only until that timeout). osbox reads the workspace's `.git` pointers the same non-blocking way, and a `.gitignore` that is a pipe counts as no rules, so grep and glob keep working.
+
 ## 0.5.0 — 2026-12-17
 
 - **The last rung retries longer.** `RetryPolicy.LastRungAttempts` is the attempt budget of the last fallback candidate, where a failure ends the run; `DefaultRetryPolicy()` sets it to 8 (about half a minute of backoff) while other rungs keep 3 and escalate quickly. A host with one provider gets the longer budget, which previously gave up within about 2 s of a provider outage. A policy a host builds keeps its count unless it sets the field; `Normalized()` does not fill it.
