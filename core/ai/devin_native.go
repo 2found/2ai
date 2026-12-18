@@ -264,6 +264,8 @@ func devinStreamChat(ctx context.Context, httpClient *http.Client, base string, 
 	binary.BigEndian.PutUint32(frame[1:5], uint32(len(compressed)))
 	copy(frame[5:], compressed)
 
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	defer cancelCause(nil)
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, base+devinChatPath, bytes.NewReader(frame))
 	if err != nil {
 		return err
@@ -284,7 +286,7 @@ func devinStreamChat(ctx context.Context, httpClient *http.Client, base string, 
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 1<<16))
 		return devinHTTPError("API", response, body)
 	}
-	reader := &devinConnectReader{reader: response.Body}
+	reader := &devinConnectReader{reader: watchStreamBody(response.Body, streamIdleTimeout, cancelCause)}
 	for {
 		flag, payload, err := reader.next()
 		if err == io.EOF {

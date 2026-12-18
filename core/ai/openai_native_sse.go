@@ -91,12 +91,13 @@ func readNativeJSONSSE(ctx context.Context, body io.Reader, headers http.Header,
 		return false, nil
 	}
 	for {
+		// SDK turns transport abort into EOF; an idle cancel is a failure.
 		if ctx.Err() != nil {
-			return nil
-		} // SDK turns transport abort into EOF.
+			return streamIdleCause(ctx)
+		}
 		b, err := reader.ReadByte()
 		if ctx.Err() != nil {
-			return nil
+			return streamIdleCause(ctx)
 		}
 		if err != nil {
 			if err != io.EOF {

@@ -103,7 +103,8 @@ func runCodexSSEPrepared(ctx context.Context, acc *codexResponsesAccumulator, ra
 		delay := 1000 * math.Pow(2, attempt)
 		var retryStatus bool
 		response, lastError = func() (*http.Response, error) {
-			requestCtx, cancel := context.WithCancel(ctx)
+			requestCtx, cancelCause := context.WithCancelCause(ctx)
+			cancel := func() { cancelCause(nil) }
 			req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, codexNativeURL(acc.model.BaseURL), bytes.NewReader(body))
 			if err != nil {
 				cancel()
@@ -126,7 +127,7 @@ func runCodexSSEPrepared(ctx context.Context, acc *codexResponsesAccumulator, ra
 				}
 				return nil, err
 			}
-			response.Body = &completionsHTTPBody{ReadCloser: response.Body, cancel: cancel, ctx: requestCtx}
+			response.Body = newCompletionsHTTPBody(response.Body, requestCtx, cancel, cancelCause, streamIdleTimeout)
 			keep := false
 			defer func() {
 				if !keep {

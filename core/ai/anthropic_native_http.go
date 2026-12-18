@@ -291,7 +291,8 @@ func runAnthropicHTTP(ctx context.Context, acc *anthropicAccumulator, rawModel j
 				return nil, err
 			}
 		}
-		requestCtx, cancel := context.WithCancel(ctx)
+		requestCtx, cancelCause := context.WithCancelCause(ctx)
+		cancel := func() { cancelCause(nil) }
 		request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
 			cancel()
@@ -333,7 +334,7 @@ func runAnthropicHTTP(ctx context.Context, acc *anthropicAccumulator, rawModel j
 			cancel()
 			return nil, &completionsRequestError{message: message}
 		}
-		response.Body = &completionsHTTPBody{ReadCloser: response.Body, cancel: cancel, ctx: requestCtx}
+		response.Body = newCompletionsHTTPBody(response.Body, requestCtx, cancel, cancelCause, streamIdleTimeout)
 		if response.StatusCode == 401 && tokenCache != nil {
 			tokenCache.invalidate()
 		}

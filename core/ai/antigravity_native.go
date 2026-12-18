@@ -260,9 +260,11 @@ func runAntigravityNative(ctx context.Context, model completionsModel, rawModel 
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeout)*time.Millisecond)
 		defer cancel()
 	}
+	requestCtx, cancelCause := context.WithCancelCause(ctx)
+	defer cancelCause(nil)
 	var response *http.Response
 	for index, endpoint := range endpoints {
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(endpoint, "/")+"/v1internal:streamGenerateContent?alt=sse", bytes.NewReader(payload))
+		request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, strings.TrimRight(endpoint, "/")+"/v1internal:streamGenerateContent?alt=sse", bytes.NewReader(payload))
 		if err != nil {
 			return err
 		}
@@ -301,12 +303,13 @@ func runAntigravityNative(ctx context.Context, model completionsModel, rawModel 
 		}
 		return &completionsRequestError{status: response.StatusCode, body: body, headers: response.Header, message: detail}
 	}
+	response.Body = watchStreamBody(response.Body, streamIdleTimeout, cancelCause)
 	defer response.Body.Close()
 	stop := context.AfterFunc(ctx, func() { _ = response.Body.Close() })
 	defer stop()
 	stream.Push(AssistantMessageEvent{Type: "start", Partial: message})
 	finished := false
-	err = readNativeJSONSSE(ctx, response.Body, response.Header, false, func(raw json.RawMessage) error {
+	err = readNativeJSONSSE(requestCtx, response.Body, response.Header, false, func(raw json.RawMessage) error {
 		if options.OnProviderStreamEvent != nil {
 			if err := options.OnProviderStreamEvent(ctx, &raw, rawModel); err != nil {
 				return err

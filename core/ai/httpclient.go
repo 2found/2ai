@@ -38,6 +38,33 @@ const (
 	// STREAMED request — the "is this gateway alive" check the absolute cap was
 	// mistakenly doing. It is meaningless on a buffered completion.
 	DefaultResponseHeaderTimeout = 60 * time.Second
+	// DefaultStreamIdleTimeout bounds how long a STREAMED response body may
+	// stay silent once its headers have arrived. The two knobs above leave
+	// this gap: the header deadline ends when the 200 arrives and the absolute
+	// cap equals a whole run, so a gateway that sends its headers and then
+	// nothing (every upstream account in quota cooldown, a proxy that lost the
+	// upstream) held a run until the run's own cap aborted it, and the retry
+	// and fallback ladder never ran. A body that is silent for this long is
+	// treated like a header timeout: a transient transport failure, retried on
+	// the rung and then escalated.
+	//
+	// 120s, because both sides are real. Too short cuts a healthy turn: a
+	// reasoning model behind a gateway that does not stream its reasoning is
+	// silent from the first request byte to the first token, which at high
+	// effort takes tens of seconds and occasionally past a minute, and the cut
+	// is deterministic so every retry would reproduce it (the 120s chat
+	// timeout this file once had). Too long wastes the run: a stall costs
+	// attempts x this on every rung before the next fallback is reached, and
+	// the default policy has three attempts. 120s is above the 100s at which
+	// Cloudflare itself gives up on a silent origin (HTTP 524), so a
+	// gateway behind it that is merely slow has already been answered by it;
+	// it is well above Anthropic's ping cadence (about every 15s) and any
+	// gateway that streams reasoning deltas or SSE comments, none of which
+	// is ever silent for 10s; and it leaves a 600s run room for a stalled
+	// rung plus its fallbacks. Any byte resets the clock, so a slow but alive
+	// stream is never cut, however long it runs. Applies only to streamed
+	// requests; a buffered completion's body is already complete.
+	DefaultStreamIdleTimeout = 120 * time.Second
 )
 
 // setOptionalBearerAuth adds a Bearer credential only when one exists. Several

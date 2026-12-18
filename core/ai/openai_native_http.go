@@ -202,12 +202,14 @@ func runOpenAIHTTP(ctx context.Context, rawModel json.RawMessage, options OpenAI
 	_ = json.Unmarshal(controls["maxRetries"], &retries)
 	var maxDelay *float64
 	_ = json.Unmarshal(controls["maxRetryDelayMs"], &maxDelay)
+	streamed := samplingTruthy(paramsFields["stream"])
 	body := []byte(params)
 	if !samplingTruthy(params) {
 		body = nil
 	}
 	response, err := retryCompletionsRequest(ctx, func() (*http.Response, error) {
-		requestCtx, cancel := context.WithCancel(ctx)
+		requestCtx, cancelCause := context.WithCancelCause(ctx)
+		cancel := func() { cancelCause(nil) }
 		request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
 			cancel()
@@ -229,7 +231,13 @@ func runOpenAIHTTP(ctx context.Context, rawModel json.RawMessage, options OpenAI
 			cancel()
 			return nil, &completionsRequestError{message: message}
 		}
-		response.Body = &completionsHTTPBody{ReadCloser: response.Body, cancel: cancel, ctx: requestCtx}
+		// Only a streamed body can be silent while the model works; a buffered
+		// completion's headers arrive after generation, with the body in hand.
+		idle := time.Duration(0)
+		if streamed {
+			idle = streamIdleTimeout
+		}
+		response.Body = newCompletionsHTTPBody(response.Body, requestCtx, cancel, cancelCause, idle)
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			data, readErr := io.ReadAll(response.Body)
 			_ = response.Body.Close()
@@ -332,6 +340,14 @@ type completionsHTTPBody struct {
 	io.ReadCloser
 	cancel context.CancelFunc
 	ctx    context.Context
+}
+
+// newCompletionsHTTPBody ties a response body to the context of the request
+// that produced it. A positive idle makes a silent body fail with a
+// *streamIdleError (see watchStreamBody), which cancels requestCtx with that
+// cause.
+func newCompletionsHTTPBody(body io.ReadCloser, requestCtx context.Context, cancel context.CancelFunc, cancelCause context.CancelCauseFunc, idle time.Duration) *completionsHTTPBody {
+	return &completionsHTTPBody{ReadCloser: watchStreamBody(body, idle, cancelCause), cancel: cancel, ctx: requestCtx}
 }
 
 func (b *completionsHTTPBody) Close() error { defer b.cancel(); return b.ReadCloser.Close() }

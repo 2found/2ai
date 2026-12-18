@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.5.2 — 2026-12-19
+
+Baseline: v0.5.1. No API change.
+
+- **A streamed response that goes silent is cut, so retry and fallback run.** A gateway that sent its `200` and then no bytes (every upstream account in cooldown behind an OpenAI-compatible proxy) held the request until the run's own 10-minute cap aborted it: `ResponseHeaderTimeout` ends when the headers arrive and the absolute client timeout equals a run, so the retry ladder and the fallbacks were never tried, and 8 of 20 support chats ended `run_timeout` with no answer. Every streamed provider body (OpenAI Completions and Responses, Azure, Anthropic, Codex SSE, Antigravity, Devin, Pi messages) is now read through one idle watch: a single read that waits `DefaultStreamIdleTimeout` (120 s) without a byte cancels the request with a transport timeout, the same class as a header timeout, so it is retried on its rung and then falls to the next rung. Any byte resets the clock (SSE comments, Anthropic `ping`, reasoning deltas), time spent in the consumer is not counted, and a buffered (non-streamed) completion is not watched. The existing replay rule is unchanged: a stream that already showed answer text is never requested again, and a turn cut after only reasoning or a half-written tool call goes through the turn retry (at most `MaxAttempts-1` a run).
+
 ## 0.5.1 — 2026-12-18
 
 Baseline: v0.5.0. No API change.
