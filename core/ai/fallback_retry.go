@@ -142,7 +142,7 @@ func (r nativeRungAttempts) run(ctx context.Context, out *AssistantMessageEventS
 			}
 		}
 		delay, retry := r.policy.NextDelay(number, failure)
-		if !retry {
+		if !retry || (kind == FailureKindNoResponse && number >= noResponseAttempts) {
 			return last, nil
 		}
 		if err = wait(ctx, delay); err != nil {

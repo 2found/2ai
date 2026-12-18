@@ -64,12 +64,12 @@ func (r *failedTurnRetry) retry(ctx context.Context, message *ai.Message) bool {
 }
 
 // retryableTurnFailure names the structural failure kinds a new request can
-// cure: transport, protocol, decoding, a provider outage or throttle, and a
-// failure nothing classified. An auth failure, a refusal, the host's own
-// callback or a cancellation is final.
+// cure: transport, a provider that stopped answering, protocol, decoding, a
+// provider outage or throttle, and a failure nothing classified. An auth
+// failure, a refusal, the host's own callback or a cancellation is final.
 func retryableTurnFailure(kind string) bool {
 	switch kind {
-	case "unknown", "provider_transport", "provider_protocol", "provider_decode", "provider_unavailable", "provider_rate_limit":
+	case "unknown", "provider_transport", ai.FailureKindNoResponse, "provider_protocol", "provider_decode", "provider_unavailable", "provider_rate_limit":
 		return true
 	}
 	return false

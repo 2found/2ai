@@ -115,6 +115,7 @@ func runCodexSSEPrepared(ctx context.Context, acc *codexResponsesAccumulator, ra
 			if timeout > 0 {
 				timer = time.AfterFunc(time.Duration(timeout)*time.Millisecond, cancel)
 			}
+			watch := watchStream(ctx, cancelCause, true)
 			response, err := client.Do(req)
 			if timer != nil {
 				timer.Stop()
@@ -122,12 +123,15 @@ func runCodexSSEPrepared(ctx context.Context, acc *codexResponsesAccumulator, ra
 			if err != nil {
 				timedOut := ctx.Err() == nil && requestCtx.Err() != nil
 				cancel()
+				if failure := watch.err(nil); failure != nil {
+					return nil, failure
+				}
 				if timedOut {
 					return nil, fmt.Errorf("Codex SSE response headers timed out after %.0fms", timeout)
 				}
 				return nil, err
 			}
-			response.Body = newCompletionsHTTPBody(response.Body, requestCtx, cancel, cancelCause, streamIdleTimeout)
+			response.Body = newCompletionsHTTPBody(response.Body, requestCtx, cancel, watch)
 			keep := false
 			defer func() {
 				if !keep {

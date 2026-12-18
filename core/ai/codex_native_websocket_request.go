@@ -13,8 +13,20 @@ func (e *codexProviderCallbackError) Error() string { return e.cause.Error() }
 func (e *codexProviderCallbackError) Unwrap() error { return e.cause }
 
 func processCodexWebSocketStarted(ctx context.Context, cache *codexSocketCache, session, account string, connect func(context.Context) (*codexSocket, error), body, rawModel json.RawMessage, acc *codexResponsesAccumulator, options CodexResponsesStreamOptions, idle time.Duration, onStart func()) (err error) {
-	lease, err := cache.acquire(ctx, session, account, connect)
+	// The first-token deadline covers the connect (a cached socket skips it)
+	// and the wait for the first event.
+	var first codexFirstEvent
+	connectCtx, stopConnect := ctx, context.CancelFunc(func() {})
+	if budget := firstTokenTimeoutOf(ctx); budget > 0 {
+		first = codexFirstEvent{at: time.Now().Add(budget), budget: budget}
+		connectCtx, stopConnect = context.WithDeadline(ctx, first.at)
+	}
+	lease, err := cache.acquire(connectCtx, session, account, connect)
+	stopConnect()
 	if err != nil {
+		if ctx.Err() == nil && connectCtx.Err() != nil {
+			return &noResponseError{wait: first.budget, stage: stageHeaders}
+		}
 		return err
 	}
 	keep := true
@@ -69,7 +81,7 @@ func processCodexWebSocketStarted(ctx context.Context, cache *codexSocketCache, 
 			onStart()
 		}
 	}
-	err = runCodexWebSocketRequest(ctx, lease.socket, payload, idle, func(raw json.RawMessage) (bool, error) {
+	err = runCodexWebSocketRequest(ctx, lease.socket, payload, idle, first, func(raw json.RawMessage) (bool, error) {
 		if options.OnProviderStreamEvent != nil {
 			if err := options.OnProviderStreamEvent(ctx, &raw, rawModel); err != nil {
 				return false, &codexProviderCallbackError{err}

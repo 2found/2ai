@@ -162,6 +162,9 @@ func (c *NativeClient) Candidate(id string, contextWindow int) (FallbackCandidat
 			controls = map[string]any{}
 		}
 		controls["apiKey"] = c.spec.APIKey
+		if c.spec.FirstTokenTimeout != 0 && !hasFirstTokenTimeout(ctx) {
+			ctx = WithFirstTokenTimeout(ctx, c.spec.FirstTokenTimeout)
+		}
 		return (NativeProvider{Tokens: c.spec.TokenSource}).Stream(ctx, requested, transcript, controls)
 	}}, nil
 }

@@ -59,12 +59,28 @@ const (
 	// Cloudflare itself gives up on a silent origin (HTTP 524), so a
 	// gateway behind it that is merely slow has already been answered by it;
 	// it is well above Anthropic's ping cadence (about every 15s) and any
-	// gateway that streams reasoning deltas or SSE comments, none of which
-	// is ever silent for 10s; and it leaves a 600s run room for a stalled
-	// rung plus its fallbacks. Any byte resets the clock, so a slow but alive
-	// stream is never cut, however long it runs. Applies only to streamed
-	// requests; a buffered completion's body is already complete.
+	// gateway that streams reasoning deltas, none of which is ever silent
+	// for 10s; and it leaves a 600s run room for a stalled rung plus its
+	// fallbacks. Any stream event resets the clock, so a slow but alive
+	// stream is never cut, however long it runs. An SSE comment does not: it
+	// is a gateway's keep-alive, sent while the upstream behind it may have
+	// stalled. Applies only to streamed requests; a buffered completion's
+	// body is already complete.
 	DefaultStreamIdleTimeout = 120 * time.Second
+	// DefaultFirstTokenTimeout bounds a STREAMED request from the moment it
+	// is sent to its first stream event, the response headers included. The
+	// idle deadline starts only once the headers are in, and a gateway that
+	// holds its headers until the upstream's first chunk (measured on
+	// CLIProxyAPI: headers and the first event arrive together, 3 s for a
+	// short answer, 50 s for a reasoning one) leaves the header wait bounded
+	// only by the 600 s request timeout of the OpenAI, Anthropic, Codex and
+	// Pi transports, which equals a run. Sized like the idle deadline and for
+	// the same reason: a reasoning model that does not stream its reasoning
+	// is silent until its first token, and a cut that is too short is
+	// deterministic. A failure is FailureKindNoResponse: retried once on the
+	// rung, then the next fallback. A host overrides it per client
+	// (ClientSpec.FirstTokenTimeout) or per call (WithFirstTokenTimeout).
+	DefaultFirstTokenTimeout = 120 * time.Second
 )
 
 // setOptionalBearerAuth adds a Bearer credential only when one exists. Several

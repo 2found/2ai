@@ -231,10 +231,13 @@ func runPiMessagesHTTP(ctx context.Context, model *Object, transcript any, optio
 	}
 	requestCtx, cancelCause := context.WithCancelCause(ctx)
 	defer cancelCause(nil)
+	watch := watchStream(ctx, cancelCause, true)
+	defer watch.stop()
 	response, err := oauthFetch(requestCtx, client, endpoint.String(), http.MethodPost, headers, string(body))
 	if err != nil {
-		return err
+		return watch.err(err)
 	}
+	watch.gotHeaders()
 	if response.Body != nil {
 		defer response.Body.Close()
 	}
@@ -265,7 +268,7 @@ func runPiMessagesHTTP(ctx context.Context, model *Object, transcript any, optio
 		return errors.New(provider + " response has no body")
 	}
 	terminal := false
-	err = readPiMessagesEvents(watchStreamBody(response.Body, streamIdleTimeout, cancelCause), func(event any) (bool, error) {
+	err = readPiMessagesEvents(watch.body(response.Body), func(event any) (bool, error) {
 		if options.OnProviderStreamEvent != nil {
 			*callbackFailure = true
 			err := options.OnProviderStreamEvent(ctx, event, model)

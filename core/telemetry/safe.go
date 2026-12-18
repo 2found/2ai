@@ -442,8 +442,14 @@ func safeStatus(s string) string {
 	}
 	return "unknown"
 }
+
+// SafeFailureKind bounds a failure kind to the frozen safe-c4-v1 set. A
+// provider that did not answer in time ("provider_no_response", a span's
+// ai.failure_kind) is a transport timeout in that set.
 func SafeFailureKind(s string) string {
 	switch s {
+	case "provider_no_response":
+		return "provider_transport"
 	case "none", "host_callback", "host_preparation", "request_cancelled", "request_timeout", "provider_transport", "provider_auth", "provider_rate_limit", "provider_unavailable", "provider_rejected", "provider_protocol", "provider_decode", "tool_denied", "unknown":
 		return s
 	}

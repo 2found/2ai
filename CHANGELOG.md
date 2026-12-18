@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.5.4 — 2026-12-19
+
+Baseline: v0.5.3. Additive API; one behavior change for SSE keep-alives.
+
+- **A streamed request whose provider does not answer is cut, retried once, then falls back.** Live on 2026-12-18 every failed support chat was the same shape on an OpenAI-compatible gateway (CLIProxyAPI, `streaming.keepalive-seconds: 15`): the first tokens arrived in 4 to 21 s, the upstream stalled, and the gateway kept the stream open with an SSE comment every 15 s, so the v0.5.2 idle watch, which counted any byte as life, never fired and each reader waited for the run's 10-minute cap. The same gateway holds its response headers until the upstream's first chunk, and the OpenAI, Anthropic, Codex and Pi transports bounded that header wait only by their 600 s request timeout. Every streamed request (OpenAI Completions and Responses, Azure, Anthropic, Codex SSE and WebSocket, Antigravity, Devin, Pi messages) now has one watch with two deadlines:
+  - **first token**, `DefaultFirstTokenTimeout` (120 s): from sending the request to its first stream event, response headers included. A host overrides it per client with `ClientSpec.FirstTokenTimeout` or per call with `ai.WithFirstTokenTimeout(ctx, d)` (the context wins; a negative value turns it off).
+  - **idle**, `DefaultStreamIdleTimeout` (120 s, unchanged): time without an event once the headers are in. An SSE comment (`: keepalive`) is no longer an event: it says the gateway is alive, not the provider. Data, `event:` lines and Anthropic `ping` events still reset the clock; a body that is not SSE (Devin) counts any byte.
+  - A cut is classified `ai.FailureKindNoResponse` (`"provider_no_response"`, in `ai.failure_kind` / `error.type` and `FallbackAttempt.FailureKind`), so a host can tell "the provider did not answer" from a severed connection (`provider_transport`). The frozen safe-c4-v1 record reports it as `provider_transport`. It is transient: retried once on its rung (not the rung's whole budget, since each attempt costs a full deadline), then the next fallback rung. A turn cut after only reasoning is requested again by the turn retry, as before; text already shown is never replayed.
+  - The Codex WebSocket transport bounds its connect and first event with the same deadline, and without an explicit `timeoutMs` its idle wait is `DefaultStreamIdleTimeout` instead of unbounded.
+  - A buffered (non-streamed) completion is not watched: its headers arrive only once the model has finished.
+
 ## 0.5.3 — 2026-12-19
 
 Baseline: v0.5.2. No breaking change.

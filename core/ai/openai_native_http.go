@@ -220,6 +220,13 @@ func runOpenAIHTTP(ctx context.Context, rawModel json.RawMessage, options OpenAI
 		if delay > 2147483647 {
 			delay = 1
 		}
+		// Only a streamed request can be watched for its first event; a
+		// buffered completion's headers arrive after generation, with the
+		// body in hand.
+		var watch *streamWatch
+		if streamed {
+			watch = watchStream(ctx, cancelCause, true)
+		}
 		timer := time.AfterFunc(time.Duration(delay)*time.Millisecond, cancel)
 		response, err := client.Do(request)
 		timer.Stop()
@@ -229,15 +236,9 @@ func runOpenAIHTTP(ctx context.Context, rawModel json.RawMessage, options OpenAI
 				message = "Request timed out."
 			}
 			cancel()
-			return nil, &completionsRequestError{message: message}
+			return nil, watch.err(&completionsRequestError{message: message})
 		}
-		// Only a streamed body can be silent while the model works; a buffered
-		// completion's headers arrive after generation, with the body in hand.
-		idle := time.Duration(0)
-		if streamed {
-			idle = streamIdleTimeout
-		}
-		response.Body = newCompletionsHTTPBody(response.Body, requestCtx, cancel, cancelCause, idle)
+		response.Body = newCompletionsHTTPBody(response.Body, requestCtx, cancel, watch)
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			data, readErr := io.ReadAll(response.Body)
 			_ = response.Body.Close()
@@ -343,11 +344,11 @@ type completionsHTTPBody struct {
 }
 
 // newCompletionsHTTPBody ties a response body to the context of the request
-// that produced it. A positive idle makes a silent body fail with a
-// *streamIdleError (see watchStreamBody), which cancels requestCtx with that
-// cause.
-func newCompletionsHTTPBody(body io.ReadCloser, requestCtx context.Context, cancel context.CancelFunc, cancelCause context.CancelCauseFunc, idle time.Duration) *completionsHTTPBody {
-	return &completionsHTTPBody{ReadCloser: watchStreamBody(body, idle, cancelCause), cancel: cancel, ctx: requestCtx}
+// that produced it. A non-nil watch makes a body that sends no event in time
+// fail with a *noResponseError (see streamWatch), which cancels requestCtx
+// with that cause.
+func newCompletionsHTTPBody(body io.ReadCloser, requestCtx context.Context, cancel context.CancelFunc, watch *streamWatch) *completionsHTTPBody {
+	return &completionsHTTPBody{ReadCloser: watch.body(body), cancel: cancel, ctx: requestCtx}
 }
 
 func (b *completionsHTTPBody) Close() error { defer b.cancel(); return b.ReadCloser.Close() }

@@ -129,7 +129,38 @@ func (p *codexWebSocketParser) closed(event json.RawMessage) {
 	p.done = true
 	p.notify()
 }
-func (p *codexWebSocketParser) run(ctx context.Context, idle time.Duration, closeSocket func(), consume func(json.RawMessage) (bool, error)) error {
+
+// codexFirstEvent is the first-token deadline of a WebSocket request: when
+// the first event must have arrived, and the budget it was given. Zero means
+// none.
+type codexFirstEvent struct {
+	at     time.Time
+	budget time.Duration
+}
+
+// codexEventWait is how long the parser waits for the next event and the
+// failure when none comes. An explicit idle (timeoutMs) keeps Pi's own error;
+// without one the stream gets the idle deadline of every streamed request.
+// Before the first event the first-token deadline applies when it is sooner.
+func codexEventWait(idle time.Duration, first codexFirstEvent, seen bool) (time.Duration, error) {
+	var failure error
+	if idle <= 0 && streamIdleTimeout > 0 {
+		stage := stageNextEvent
+		if !seen {
+			stage = stageFirstEvent
+		}
+		idle, failure = streamIdleTimeout, &noResponseError{wait: streamIdleTimeout, stage: stage}
+	}
+	if !seen && first.budget > 0 {
+		if remaining := max(time.Until(first.at), time.Nanosecond); idle <= 0 || remaining < idle {
+			return remaining, &noResponseError{wait: first.budget, stage: stageFirstEvent}
+		}
+	}
+	return idle, failure
+}
+
+func (p *codexWebSocketParser) run(ctx context.Context, idle time.Duration, first codexFirstEvent, closeSocket func(), consume func(json.RawMessage) (bool, error)) error {
+	seen := false
 	for {
 		if ctx.Err() != nil {
 			return errors.New("Request was aborted")
@@ -140,6 +171,7 @@ func (p *codexWebSocketParser) run(ctx context.Context, idle time.Duration, clos
 			p.queue[0] = nil
 			p.queue = p.queue[1:]
 			p.mu.Unlock()
+			seen = true
 			stop, err := consume(event)
 			if err != nil || stop {
 				return err
@@ -164,8 +196,9 @@ func (p *codexWebSocketParser) run(ctx context.Context, idle time.Duration, clos
 		}
 		var timer *time.Timer
 		var timeout <-chan time.Time
-		if idle > 0 {
-			timer = time.NewTimer(idle)
+		wait, failure := codexEventWait(idle, first, seen)
+		if wait > 0 {
+			timer = time.NewTimer(wait)
 			timeout = timer.C
 		}
 		select {
@@ -179,7 +212,10 @@ func (p *codexWebSocketParser) run(ctx context.Context, idle time.Duration, clos
 				timer.Stop()
 			}
 		case <-timeout:
-			err := fmt.Errorf("WebSocket idle timeout after %sms", strconv.FormatFloat(float64(idle)/float64(time.Millisecond), 'f', -1, 64))
+			err := failure
+			if err == nil {
+				err = fmt.Errorf("WebSocket idle timeout after %sms", strconv.FormatFloat(float64(idle)/float64(time.Millisecond), 'f', -1, 64))
+			}
 			p.fail(err)
 			if closeSocket != nil {
 				closeSocket()

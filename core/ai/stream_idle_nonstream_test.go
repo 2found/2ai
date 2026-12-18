@@ -48,10 +48,44 @@ func TestStreamIdleDoesNotApplyToANonStreamedRequest(t *testing.T) {
 	}
 }
 
-// watchStreamBody leaves a body alone when no deadline is asked for.
-func TestWatchStreamBodyWithoutDeadlineIsTransparent(t *testing.T) {
+// A buffered request has no watch, and a nil watch leaves its body alone.
+func TestNilStreamWatchIsTransparent(t *testing.T) {
+	var watch *streamWatch
 	body := http.NoBody
-	if got := watchStreamBody(body, 0, func(error) {}); got != body {
-		t.Fatal("a zero deadline must return the body unchanged")
+	if got := watch.body(body); got != body {
+		t.Fatal("a nil watch must return the body unchanged")
+	}
+	if err := watch.err(nil); err != nil {
+		t.Fatalf("a nil watch cut nothing, got %v", err)
+	}
+	watch.stop()
+}
+
+// The SSE scan counts a field line as an event and a comment or a blank line
+// as none, across reads that split a line anywhere.
+func TestStreamWatchScanCountsEventsNotComments(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reads  []string
+		events []bool
+	}{
+		{"keepalive comments", []string{": keepalive\n\n", ": keepalive\n\n"}, []bool{false, false}},
+		{"data line", []string{"data: {}\n\n"}, []bool{true}},
+		{"comment split mid-line", []string{": keep", "alive\n", "\n"}, []bool{false, false, false}},
+		{"event after comment", []string{": keepalive\n\nevent: ping\n"}, []bool{true}},
+		{"data split after its first byte", []string{"d", "ata: {}\n\n"}, []bool{true, false}},
+		{"crlf framing", []string{": x\r\n\r\n", "data: 1\r\n\r\n"}, []bool{false, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &streamWatch{sse: true}
+			for i, read := range tc.reads {
+				if got := w.scan([]byte(read)); got != tc.events[i] {
+					t.Fatalf("read %d %q: event = %v, want %v", i, read, got, tc.events[i])
+				}
+			}
+		})
+	}
+	if w := (&streamWatch{}); !w.scan([]byte{0}) || w.scan(nil) {
+		t.Fatal("a body that is not SSE counts any byte, and only a byte")
 	}
 }

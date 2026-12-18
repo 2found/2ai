@@ -175,7 +175,7 @@ func (c *codexWebSocketConn) read() {
 	}
 }
 
-func runCodexWebSocketRequest(ctx context.Context, socket *codexSocket, payload []byte, idle time.Duration, consume func(json.RawMessage) (bool, error)) error {
+func runCodexWebSocketRequest(ctx context.Context, socket *codexSocket, payload []byte, idle time.Duration, first codexFirstEvent, consume func(json.RawMessage) (bool, error)) error {
 	parser := newCodexWebSocketParser()
 	// Install before sending to avoid dropping a synchronous/local peer's reply.
 	detach := socket.listen(parser)
@@ -183,5 +183,5 @@ func runCodexWebSocketRequest(ctx context.Context, socket *codexSocket, payload 
 	if err := socket.send(ctx, payload); err != nil {
 		return err
 	}
-	return parser.run(ctx, idle, func() { socket.closeSilently("idle_timeout") }, consume)
+	return parser.run(ctx, idle, first, func() { socket.closeSilently("idle_timeout") }, consume)
 }

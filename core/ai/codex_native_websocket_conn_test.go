@@ -64,7 +64,7 @@ func TestCodexWebSocketLocalReuse(t *testing.T) {
 			t.Fatal("unexpected reuse state")
 		}
 		count := 0
-		err = runCodexWebSocketRequest(ctx, lease.socket, []byte(`{"type":"response.create"}`), time.Second, func(raw json.RawMessage) (bool, error) { count++; return false, nil })
+		err = runCodexWebSocketRequest(ctx, lease.socket, []byte(`{"type":"response.create"}`), time.Second, codexFirstEvent{}, func(raw json.RawMessage) (bool, error) { count++; return false, nil })
 		if err != nil {
 			lease.release(false)
 			t.Fatal(err)
@@ -122,7 +122,7 @@ func TestCodexWebSocketLocalFailure(t *testing.T) {
 			defer abort()
 			result := make(chan error, 1)
 			go func() {
-				result <- runCodexWebSocketRequest(runCtx, socket, []byte(`{}`), 20*time.Millisecond, func(json.RawMessage) (bool, error) { return false, nil })
+				result <- runCodexWebSocketRequest(runCtx, socket, []byte(`{}`), 20*time.Millisecond, codexFirstEvent{}, func(json.RawMessage) (bool, error) { return false, nil })
 			}()
 			<-received
 			if mode == "cancel" {

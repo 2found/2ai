@@ -263,7 +263,6 @@ func devinStreamChat(ctx context.Context, httpClient *http.Client, base string, 
 	frame[0] = devinConnectCompressedFlag
 	binary.BigEndian.PutUint32(frame[1:5], uint32(len(compressed)))
 	copy(frame[5:], compressed)
-
 	ctx, cancelCause := context.WithCancelCause(ctx)
 	defer cancelCause(nil)
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, base+devinChatPath, bytes.NewReader(frame))
@@ -276,17 +275,18 @@ func devinStreamChat(ctx context.Context, httpClient *http.Client, base string, 
 	httpRequest.Header.Set("connect-accept-encoding", "gzip")
 	httpRequest.Header.Set("accept-encoding", "identity")
 	httpRequest.Header.Set("user-agent", "connect-go/1.18.1 (go1.26.3)")
-
+	watch := watchStream(ctx, cancelCause, false)
 	response, err := httpClient.Do(httpRequest)
 	if err != nil {
-		return err
+		return watch.err(err)
 	}
+	response.Body = watch.body(response.Body)
 	defer response.Body.Close()
 	if response.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 1<<16))
 		return devinHTTPError("API", response, body)
 	}
-	reader := &devinConnectReader{reader: watchStreamBody(response.Body, streamIdleTimeout, cancelCause)}
+	reader := &devinConnectReader{reader: response.Body}
 	for {
 		flag, payload, err := reader.next()
 		if err == io.EOF {

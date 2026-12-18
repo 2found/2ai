@@ -48,6 +48,8 @@ func nativeFailureKind(cause error, host bool) string {
 		if e != nil {
 			status = e.Status
 		}
+	case *noResponseError:
+		return FailureKindNoResponse
 	case *url.Error:
 		return "provider_transport"
 	case *codexProtocolError:

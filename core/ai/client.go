@@ -1,5 +1,7 @@
 package ai
 
+import "time"
+
 // ClientSpec is the resolved configuration for a native client: vendor name,
 // decrypted key, and an optional base-URL override. NewNativeClient binds it
 // to the lossless stream API; Spec is the separate model-listing counterpart.
@@ -25,4 +27,9 @@ type ClientSpec struct {
 	// A model with no entry keeps its list price, if its vendor has one, else
 	// stays unpriced.
 	Prices Pricing
+	// FirstTokenTimeout bounds each streamed request of this client from
+	// sending it to its first stream event, response headers included. Zero
+	// means DefaultFirstTokenTimeout; a negative value turns the deadline off.
+	// A deadline set on the request's context (WithFirstTokenTimeout) wins.
+	FirstTokenTimeout time.Duration
 }

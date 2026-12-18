@@ -262,6 +262,10 @@ func runAntigravityNative(ctx context.Context, model completionsModel, rawModel 
 	}
 	requestCtx, cancelCause := context.WithCancelCause(ctx)
 	defer cancelCause(nil)
+	// One first-token budget covers the endpoint fallback: the deadline is
+	// how long the request waits for an answer, wherever it comes from.
+	watch := watchStream(ctx, cancelCause, true)
+	defer watch.stop()
 	var response *http.Response
 	for index, endpoint := range endpoints {
 		request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, strings.TrimRight(endpoint, "/")+"/v1internal:streamGenerateContent?alt=sse", bytes.NewReader(payload))
@@ -274,6 +278,9 @@ func runAntigravityNative(ctx context.Context, model completionsModel, rawModel 
 		request.Header.Set("Accept", "text/event-stream")
 		response, err = client.Do(request)
 		if err != nil {
+			if failure := watch.failure.Load(); failure != nil {
+				return failure
+			}
 			if ctx.Err() == nil && index+1 < len(endpoints) {
 				continue
 			}
@@ -303,7 +310,7 @@ func runAntigravityNative(ctx context.Context, model completionsModel, rawModel 
 		}
 		return &completionsRequestError{status: response.StatusCode, body: body, headers: response.Header, message: detail}
 	}
-	response.Body = watchStreamBody(response.Body, streamIdleTimeout, cancelCause)
+	response.Body = watch.body(response.Body)
 	defer response.Body.Close()
 	stop := context.AfterFunc(ctx, func() { _ = response.Body.Close() })
 	defer stop()

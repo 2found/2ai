@@ -193,14 +193,14 @@ func TestStreamIdleFailureIsTransient(t *testing.T) {
 	if failure == nil || !(errors.As(failure, &provider) || errors.As(failure, &timeout)) || !protocol.IsRetryable(failure) {
 		t.Fatalf("idle failure %v is not classified transient", failure)
 	}
-	if kind := capture.Kind(); kind != "provider_transport" {
-		t.Fatalf("failure kind = %q, want provider_transport", kind)
+	if kind := capture.Kind(); kind != ai.FailureKindNoResponse {
+		t.Fatalf("failure kind = %q, want %s", kind, ai.FailureKindNoResponse)
 	}
 }
 
 // A slow stream that keeps sending is never cut, however long it runs in
-// total: every chunk (and a bare SSE comment) resets the clock. The gaps sit
-// just under the deadline.
+// total: every event resets the clock. The gaps between events sit just under
+// the deadline; the comments between them neither help nor hurt.
 func TestStreamIdleSlowButAliveStreamIsNotCut(t *testing.T) {
 	deadline := 500 * time.Millisecond
 	defer ai.SetStreamIdleTimeoutForTest(deadline)()
@@ -211,13 +211,16 @@ func TestStreamIdleSlowButAliveStreamIsNotCut(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flush := w.(http.Flusher).Flush
-		gap := deadline - 150*time.Millisecond
+		gap := (deadline - 150*time.Millisecond) / 2
 		for i := 0; i < 6; i++ {
 			time.Sleep(gap)
-			if i%2 == 0 {
-				fmt.Fprint(w, ": keep-alive\n\n")
-			} else {
+			fmt.Fprint(w, ": keep-alive\n\n")
+			flush()
+			time.Sleep(gap)
+			if i%2 == 1 {
 				fmt.Fprint(w, sseChunk(fmt.Sprintf(`"content":"part%d "`, i)))
+			} else {
+				fmt.Fprint(w, "event: ping\ndata: {}\n\n")
 			}
 			flush()
 		}
@@ -261,7 +264,7 @@ func TestStreamIdleAnthropicStallIsCut(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("stalled anthropic stream returned after %s", elapsed)
 	}
-	if failure := capture.Failure(); failure == nil || !protocol.IsRetryable(failure) || capture.Kind() != "provider_transport" {
+	if failure := capture.Failure(); failure == nil || !protocol.IsRetryable(failure) || capture.Kind() != ai.FailureKindNoResponse {
 		t.Fatalf("anthropic idle failure %v kind %q is not transient", failure, capture.Kind())
 	}
 }

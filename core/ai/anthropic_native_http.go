@@ -323,6 +323,7 @@ func runAnthropicHTTP(ctx context.Context, acc *anthropicAccumulator, rawModel j
 		if delay > 2147483647 {
 			delay = 1
 		}
+		watch := watchStream(ctx, cancelCause, true)
 		timer := time.AfterFunc(time.Duration(delay)*time.Millisecond, cancel)
 		response, err := client.Do(request)
 		timer.Stop()
@@ -332,9 +333,9 @@ func runAnthropicHTTP(ctx context.Context, acc *anthropicAccumulator, rawModel j
 				message = "Request timed out."
 			}
 			cancel()
-			return nil, &completionsRequestError{message: message}
+			return nil, watch.err(&completionsRequestError{message: message})
 		}
-		response.Body = newCompletionsHTTPBody(response.Body, requestCtx, cancel, cancelCause, streamIdleTimeout)
+		response.Body = newCompletionsHTTPBody(response.Body, requestCtx, cancel, watch)
 		if response.StatusCode == 401 && tokenCache != nil {
 			tokenCache.invalidate()
 		}
