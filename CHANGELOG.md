@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.5.3 — 2026-12-19
+
+Baseline: v0.5.2. No breaking change.
+
+- **Spend with no price is unknown, never free.** A native usage always carries a cost object, so a model with no known price (a gateway alias, a subscription vendor, an unlisted id) projected as a `$0` total and `CostUnpriced` stayed false: a host ledger counted millions of tokens as free (a week of live runs showed `cost_usd` 0 and no unpriced flag). `ai.ProjectMessageUsage(*Message)` is the accounting view of a message the host holds: tokens spent with no price observed and no cost reported are marked `CostUnpriced`. A producer that reports a cost keeps it, and a price observed at zero (a free model) stays priced. A native run's usage, compaction, memory consolidation and advisor calls account through it.
+- **A Gemini key can connect.** A request to Gemini's OpenAI-compatible endpoint (`generativelanguage.googleapis.com`) carried `"store": false`, which Gemini rejects with HTTP 400 before it checks the key, so no Gemini key could ever authenticate. That host (and the `google` provider) is now a non-standard compat target: `store` is not sent, and the developer role is not either.
+- **A host names the price of the models it serves.** `ClientSpec.Prices` (`Pricing`, model name to `ModelPrice`) prices a gateway's alias or a subscription's model exactly by the name the host asks for (no prefix match); it beats the vendor's list price, derives unset cache rates from the input rate, and a zero entry is a free model. A model with no entry keeps its list price when its vendor has one, else stays unpriced. The price is part of the candidate's model metadata, so a conversation checkpointed on a fallback candidate resumes once on the primary after a price changes, as after any model change.
+
 ## 0.5.2 — 2026-12-19
 
 Baseline: v0.5.1. No API change.

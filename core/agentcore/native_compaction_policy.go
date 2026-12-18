@@ -83,15 +83,12 @@ func (a *Agent) nativeCompactionPolicy(h *ToolHost, input NativeRun, provider, s
 					},
 					Observe: func(ctx context.Context, _ int, attempt ai.FallbackAttempt) error {
 						trace.Finish(attempt)
-						if message := attempt.Outcome.Message(); message != nil {
-							raw, _ := json.Marshal(message)
-							projected, err := ai.ProjectMessage(raw)
-							if err != nil {
-								return err
-							}
-							if projected.Usage != nil {
-								usage = usage.Add(*projected.Usage)
-							}
+						attempted, err := ai.ProjectMessageUsage(attempt.Outcome.Message())
+						if err != nil {
+							return err
+						}
+						if attempted != nil {
+							usage = usage.Add(*attempted)
 						}
 						return nil
 					},

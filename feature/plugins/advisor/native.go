@@ -48,18 +48,12 @@ func (p nativePlugin) BeginRun(_ context.Context, info agentcore.RunInfo) (agent
 				return candidate.Stream(ctx, candidate.Model, transcript, map[string]any{"maxTokens": 1024, "reasoning": "off", "cacheRetention": "none"})
 			}, Observe: func(_ context.Context, _ int, attempt ai.FallbackAttempt) error {
 				trace.Finish(attempt)
-				if msg := attempt.Outcome.Message(); msg != nil {
-					raw, err := json.Marshal(msg)
-					if err != nil {
-						return err
-					}
-					projected, err := ai.ProjectMessage(raw)
-					if err != nil {
-						return err
-					}
-					if projected.Usage != nil {
-						info.Agent.AddChildUsage(*projected.Usage)
-					}
+				usage, err := ai.ProjectMessageUsage(attempt.Outcome.Message())
+				if err != nil {
+					return err
+				}
+				if usage != nil {
+					info.Agent.AddChildUsage(*usage)
 				}
 				return nil
 			}})

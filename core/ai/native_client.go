@@ -144,7 +144,11 @@ func (c *NativeClient) Candidate(id string, contextWindow int) (FallbackCandidat
 	if maxTokens <= 0 {
 		maxTokens = 16384
 	}
-	model, err := json.Marshal(map[string]any{"id": id, "name": id, "agentrayProviderId": c.spec.SessionScope, "provider": c.provider, "api": c.api, "baseUrl": c.endpoint, "contextWindow": contextWindow, "maxTokens": maxTokens, "reasoning": true, "thinkingLevelMap": thinkingLevelsFor(c.provider, c.endpoint, id), "input": []string{"text", "image"}, "cost": listCost(c.provider, id), "compat": c.compat})
+	cost := listCost(c.provider, id)
+	if mp, ok := c.spec.Prices[id]; ok {
+		cost = hostCost(mp)
+	}
+	model, err := json.Marshal(map[string]any{"id": id, "name": id, "agentrayProviderId": c.spec.SessionScope, "provider": c.provider, "api": c.api, "baseUrl": c.endpoint, "contextWindow": contextWindow, "maxTokens": maxTokens, "reasoning": true, "thinkingLevelMap": thinkingLevelsFor(c.provider, c.endpoint, id), "input": []string{"text", "image"}, "cost": cost, "compat": c.compat})
 	if err != nil {
 		return FallbackCandidate{}, err
 	}

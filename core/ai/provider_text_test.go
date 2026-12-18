@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,11 @@ func TestPiProviderText(t *testing.T) {
 		t.Fatal("unexpected provider text oracle")
 	}
 	for _, tc := range fixture.Cases {
+		if tc.Provider == "gemini" {
+			// Pi sends "store": false to Gemini, which answers HTTP 400 before it
+			// checks the key; this port leaves the field out.
+			tc.Expected, tc.HTTPExpected = withoutStore(tc.Expected), withoutStore(tc.HTTPExpected)
+		}
 		t.Run(tc.Name, func(t *testing.T) {
 			transcript := NormalizeContext(Context{Messages: tc.Messages})
 			var actual json.RawMessage
@@ -210,4 +216,14 @@ func TestPiSanitizeSurrogates(t *testing.T) {
 	if got := jscompat.SanitizeSurrogates(high.(string) + low.(string)); got != "🚀" {
 		t.Fatalf("split pair: %s", jsonjs.QuoteString(got))
 	}
+}
+
+var storeField = regexp.MustCompile(`,\s*"store":\s*false|"store":\s*false\s*,?`)
+
+// withoutStore removes the `"store": false` member of a request body.
+func withoutStore(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	return storeField.ReplaceAll(raw, nil)
 }

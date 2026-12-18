@@ -288,15 +288,8 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 	}
 	turnRetry := &failedTurnRetry{policy: a.retry}
 	account := func(outcome ai.AttemptOutcome) {
-		if message := outcome.Message(); message != nil {
-			raw, err := json.Marshal(message)
-			if err != nil {
-				return
-			}
-			projected, err := ai.ProjectMessage(raw)
-			if err == nil && projected.Usage != nil {
-				result.Usage = result.Usage.Add(*projected.Usage)
-			}
+		if usage, err := ai.ProjectMessageUsage(outcome.Message()); err == nil && usage != nil {
+			result.Usage = result.Usage.Add(*usage)
 		}
 	}
 	var shared nativeSharedRequest

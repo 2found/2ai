@@ -17,4 +17,12 @@ type ClientSpec struct {
 	// draws per-request credentials from. Required for those vendors, ignored
 	// by the rest.
 	TokenSource TokenSource
+	// Prices are the host's own per-model rates, keyed by the exact model name
+	// the host asks this client for. A gateway serves models under aliases and
+	// a subscription has no per-token price, so neither has a list price; the
+	// host names the rate (or an equivalent one) it wants usage priced at. An
+	// entry beats the vendor's list price; a zero entry is a model that is free.
+	// A model with no entry keeps its list price, if its vendor has one, else
+	// stays unpriced.
+	Prices Pricing
 }

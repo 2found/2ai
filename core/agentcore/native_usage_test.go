@@ -56,3 +56,39 @@ func TestChildUsageKeepsSubsets(t *testing.T) {
 		t.Fatalf("child usage subsets lost: %+v", u)
 	}
 }
+
+// A model with no known price reports its spend as unknown, never as a free
+// $0: the run's usage is marked CostUnpriced when tokens were spent and the
+// producer neither observed a price nor reported a cost. A priced model that
+// really costs nothing (an explicit zero rate) stays priced.
+func TestNativeRunMarksSpendWithoutAPriceUnpriced(t *testing.T) {
+	run := func(usage *ai.Usage) agentcore.Usage {
+		t.Helper()
+		provider := &ai.FallbackProvider{Candidates: []ai.FallbackCandidate{{Model: json.RawMessage(`{"id":"m"}`), Stream: ai.ScriptedStream(
+			ai.Message{Role: "assistant", StopReason: "stop", Content: ai.BlockContent(ai.ContentBlock{Type: "text", Text: "ok"}), Usage: usage},
+		)}}}
+		a, err := agentcore.New(agentcore.Config{NativeProvider: provider, Model: "m", Tools: agentcore.NewToolSet(), Policy: agentcore.NewAllowList()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := a.RunNative(context.Background(), agentcore.NativeRun{Input: []agentcore.Message{{Role: agentcore.RoleUser, Content: "go"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Usage
+	}
+	wire := ai.UsageObservation{UsageObserved: true, UsageSource: "wire", PricingSource: "unknown"}
+	if u := run(&ai.Usage{Input: 10, Output: 5, Observation: wire}); !u.CostUnpriced || u.CostUSD != 0 {
+		t.Fatalf("tokens with no price must be unpriced, got %+v", u)
+	}
+	priced := ai.UsageObservation{UsageObserved: true, UsageSource: "wire", PricingObserved: true, PricingSource: "model"}
+	if u := run(&ai.Usage{Input: 10, Output: 5, Observation: priced}); u.CostUnpriced {
+		t.Fatalf("an observed zero price is free, not unpriced: %+v", u)
+	}
+	if u := run(&ai.Usage{Input: 10, Output: 5, Cost: ai.UsageCost{Total: 0.25}}); u.CostUnpriced || u.CostUSD != 0.25 {
+		t.Fatalf("a producer that reports a cost is priced: %+v", u)
+	}
+	if u := run(&ai.Usage{Observation: wire}); u.CostUnpriced {
+		t.Fatalf("no tokens spent, nothing to price: %+v", u)
+	}
+}

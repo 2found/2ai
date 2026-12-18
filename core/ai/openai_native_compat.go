@@ -69,7 +69,8 @@ func ResolveOpenAICompletionsCompat(raw json.RawMessage) (OpenAICompletionsCompa
 	cerebras := provider == "cerebras" || has("cerebras.ai")
 	deepseek := provider == "deepseek" || strings.Contains(strings.ToLower(url), "deepseek.com")
 	grok := provider == "xai" || has("api.x.ai")
-	nonstandard := nvidia || cerebras || grok || together || has("chutes.ai") || deepseek || zai || moonshot || provider == "opencode" || has("opencode.ai") || workers || gateway || ant
+	gemini := provider == "google" || has("generativelanguage.googleapis.com")
+	nonstandard := gemini || nvidia || cerebras || grok || together || has("chutes.ai") || deepseek || zai || moonshot || provider == "opencode" || has("opencode.ai") || workers || gateway || ant
 	compat := OpenAICompletionsCompat{
 		SupportsStore:            !nonstandard,
 		SupportsDeveloperRole:    router && (strings.HasPrefix(model.ID, "anthropic/") || strings.HasPrefix(model.ID, "openai/")) || (!nonstandard && !router),

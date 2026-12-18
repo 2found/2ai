@@ -100,6 +100,12 @@ func listCost(vendor, model string) map[string]float64 {
 	if !ok {
 		return map[string]float64{}
 	}
+	return hostCost(mp)
+}
+
+// hostCost is the native model "cost" metadata for a price a host named: its
+// rates, with the cache rates derived from the input rate when left zero.
+func hostCost(mp ModelPrice) map[string]float64 {
 	read, write := mp.cacheRates()
 	return map[string]float64{"input": mp.InputPerM, "output": mp.OutputPerM, "cacheRead": read, "cacheWrite": write}
 }

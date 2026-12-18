@@ -73,6 +73,35 @@ func ProjectUsage(raw json.RawMessage) (*protocol.Usage, error) {
 	return &projected, nil
 }
 
+// ProjectMessageUsage is the accounting view of the usage of a message the
+// host holds in memory, with what only a live message knows: whether its cost is
+// a price or an absence of one. A native usage always carries a cost object, so
+// a model with no known price reads as a $0 total, which a ledger would count
+// as free. Tokens spent with no price observed and no cost reported are marked
+// CostUnpriced instead, the same unknown a missing cost object projects as. A
+// producer that reports a cost without observation evidence stays priced, and a
+// price the host set to zero (a model that really is free) is observed, so it
+// stays priced too. It is nil when the message has no usage.
+func ProjectMessageUsage(message *Message) (*protocol.Usage, error) {
+	if message == nil || message.Usage == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(message.Usage)
+	if err != nil {
+		return nil, err
+	}
+	projected, err := ProjectUsage(raw)
+	if err != nil {
+		return nil, err
+	}
+	u := message.Usage
+	spent := u.Input + u.Output + u.CacheRead + u.CacheWrite
+	if !u.Observation.PricingObserved && u.Cost.Total == 0 && spent > 0 {
+		projected.CostUnpriced = true
+	}
+	return projected, nil
+}
+
 // ProjectContent extracts display text, images and tool calls from native
 // message content (a string or a block array).
 func ProjectContent(raw json.RawMessage) (string, []protocol.ContentPart, []protocol.ToolCall, error) {

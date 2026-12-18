@@ -45,3 +45,76 @@ func TestNativeCandidateCarriesTheListPrice(t *testing.T) {
 		t.Fatalf("a gateway serving a priced model id must stay unpriced: %+v", c)
 	}
 }
+
+// A host prices the models its gateway or subscription serves under its own
+// names: ClientSpec.Prices names a model's rates exactly (no prefix match),
+// beats the list price, and a zero price is an explicit free model.
+func TestNativeCandidateHostPrices(t *testing.T) {
+	cost := func(t *testing.T, spec ClientSpec, model string) completionsCost {
+		t.Helper()
+		client, err := NewNativeClient(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate, err := client.Candidate(model, 128000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var metadata struct{ Cost completionsCost }
+		if err := json.Unmarshal(candidate.Model, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		return metadata.Cost
+	}
+	prices := Pricing{
+		"pro":             {InputPerM: 3, OutputPerM: 15},
+		"deepseek-flash":  {InputPerM: 0.5, OutputPerM: 2, CacheReadPerM: 0.05, CacheWritePerM: 0.5},
+		"local":           {},
+		"deepseek-flash2": {InputPerM: 9, OutputPerM: 9},
+	}
+	gateway := ClientSpec{Name: "openai", BaseURL: "https://gw.example/v1", APIKey: "k", Prices: prices}
+	pro := cost(t, gateway, "pro")
+	if !pro.observed || pro.Input != 3 || pro.Output != 15 || math.Abs(pro.CacheRead-0.3) > 1e-9 || pro.CacheWrite != 3.75 {
+		t.Fatalf("alias price = %+v, want 3/15 with derived cache rates", pro)
+	}
+	if c := cost(t, gateway, "pro-max"); c.observed {
+		t.Fatalf("a price names one model exactly, not a prefix: %+v", c)
+	}
+	if c := cost(t, ClientSpec{Name: "opencode-go", APIKey: "k", Prices: prices}, "deepseek-flash"); !c.observed || c.Input != 0.5 || c.CacheRead != 0.05 {
+		t.Fatalf("a subscription gateway model with a host price = %+v", c)
+	}
+	if c := cost(t, ClientSpec{Name: "deepseek", APIKey: "k", Prices: prices}, "deepseek-flash"); c.Input != 0.5 {
+		t.Fatalf("a host price must beat the list price: %+v", c)
+	}
+	if c := cost(t, gateway, "local"); !c.observed || c.Input != 0 || c.Output != 0 {
+		t.Fatalf("an explicit zero price is a priced free model: %+v", c)
+	}
+	if c := cost(t, ClientSpec{Name: "opencode-go", APIKey: "k", Prices: prices}, "mystery"); c.observed {
+		t.Fatalf("a model with no price stays unpriced: %+v", c)
+	}
+}
+
+// Gemini's OpenAI-compatible endpoint rejects "store" with HTTP 400 before it
+// checks the key, so a request to it must not carry the field.
+func TestGeminiRequestCarriesNoStore(t *testing.T) {
+	client, err := NewNativeClient(ClientSpec{Name: "google", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := client.Candidate("gemini-2.5-flash", 128000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript := NormalizeContext(Context{Messages: []Message{{Role: "user", Content: TextContent("hi")}}})
+	body, err := BuildOpenAICompletionsParams(candidate.Model, transcript, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var params map[string]json.RawMessage
+	if err := json.Unmarshal(body, &params); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := params["store"]; ok {
+		t.Fatalf("a Gemini request must not carry store: %s", body)
+	}
+}
