@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A sandboxed build no longer starts its toolchain cold on every call.** osbox gave each call a fresh private `TMPDIR`, and toolchains keep lookup caches there: on macOS every `cc`, `clang` or `make` went through a cold `xcrun` lookup (its `xcrun_db` lives in `TMPDIR`), so `make -B` of a two-file C project took 3.8 to 5.7 s per call in the sandbox (5 to 12 s under load) against 0.14 s on the host. A workspace with a separate home (`Options.Home`) now carries those lookup caches (files named `xcrun_db*`, regular, at most 1 MiB each) from one call to the next in `<home>/.tmp`: the same build takes one cold call, then 0.17 s. `TMPDIR` itself stays private to each call and is removed after it, so a build a timeout killed leaves no work folders behind and nothing counts toward a workspace quota. Both folders were already the call's to write, so no path is added to the sandbox; both are opened through an `os.Root`, so a link a command left in either is never followed on the host.
+
 ## 0.5.4 — 2026-12-19
 
 Baseline: v0.5.3. Additive API; one behavior change for SSE keep-alives.

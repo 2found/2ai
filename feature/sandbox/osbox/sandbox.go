@@ -107,6 +107,8 @@ type Options struct {
 	// tools drop caches in HOME (npm, pip, git), and a repository must not
 	// collect them. The directory is created, writable, and bound at its own
 	// path; it is not under the workspace, so nothing in it is ever staged.
+	// Toolchain lookup caches in TMPDIR (xcrun_db) are then kept in its .tmp
+	// folder between calls (keepTmp); TMPDIR stays private to each call.
 	Home func(workspace string) string
 }
 
@@ -487,6 +489,7 @@ func (s *Sandbox) prepare(req agentcore.SandboxExec) (*launch, error) {
 			home, homeInside = h, h
 		}
 	}
+	separateHome := home != hostWorkdir
 	if home == hostWorkdir && workspace == "" && homeKey != "" {
 		// Read-only and no home of its own: the private tmp, which it can write.
 		home, homeInside = p.Tmp, tmpInside(p.Tmp)
@@ -496,6 +499,9 @@ func (s *Sandbox) prepare(req agentcore.SandboxExec) (*launch, error) {
 	if home != hostWorkdir {
 		env["HOME"] = homeInside
 		homeCaches(env, homeInside)
+	}
+	if separateHome {
+		l.cleanup = append(l.cleanup, keepTmp(home, p.Tmp))
 	}
 	gitIdentity(env, p.Tmp, home, s.opts.GitName, s.opts.GitEmail)
 	if ports := s.serverPorts(workspace); len(ports) > 0 {
