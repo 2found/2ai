@@ -33,14 +33,20 @@ const (
 type ReadFileTool struct {
 	workspace *Workspace
 	fs        workspaceFS
+	// lineCap bounds a read that names no limit (WithReadLineCap); 0 is none.
+	lineCap int
 }
 
 // NewReadFileTool builds read over the given sandbox. sb is optional: nil
 // reads the file directly from the host filesystem under the Workspace guards
 // (the default), non-nil reads it from inside the sandbox with the workspace
 // bind-mounted.
-func NewReadFileTool(sb agentcore.Sandbox, workspace *Workspace) *ReadFileTool {
-	return &ReadFileTool{workspace: workspace, fs: newWorkspaceFS(sb, workspace)}
+func NewReadFileTool(sb agentcore.Sandbox, workspace *Workspace, opts ...ReadFileOption) *ReadFileTool {
+	t := &ReadFileTool{workspace: workspace, fs: newWorkspaceFS(sb, workspace)}
+	for _, o := range opts {
+		o(t)
+	}
+	return t
 }
 
 func (t *ReadFileTool) Name() string { return ToolReadFile }
@@ -65,7 +71,7 @@ func (t *ReadFileTool) Schema() agentcore.ToolSchema {
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Maximum number of lines to return. Defaults to the whole file (capped for size).",
+					"description": t.limitDescription(),
 				},
 				"byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "0-based byte offset; selects byte paging instead of line paging."},
 				"byte_limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": maxReadFileBytes, "description": "Byte page size, at most 64KB. Requires byte_offset."},
@@ -172,6 +178,10 @@ func (t *ReadFileTool) Run(ctx context.Context, args string) (string, error) {
 	if in.Limit > 0 && start+in.Limit-1 < end {
 		end = start + in.Limit - 1
 	}
+	capped := in.Limit <= 0 && t.lineCap > 0 && end-start+1 > t.lineCap
+	if capped {
+		end = start + t.lineCap - 1
+	}
 
 	// Emit numbered lines cat -n style until the byte budget runs out. Always
 	// emit at least one line so a single oversized line can't yield an empty
@@ -216,6 +226,9 @@ func (t *ReadFileTool) Run(ctx context.Context, args string) (string, error) {
 	}
 	if last < total {
 		fmt.Fprintf(&b, "\n[Showing lines %d-%d of %d. Use offset=%d to continue.]", start, last, total, last+1)
+	}
+	if capped && last < total {
+		b.WriteString(outline(lines, start, last, t.lineCap))
 	}
 	return strings.TrimRight(b.String(), "\n"), nil
 }
