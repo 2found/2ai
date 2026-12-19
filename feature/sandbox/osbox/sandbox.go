@@ -110,6 +110,15 @@ type Options struct {
 	// Toolchain lookup caches in TMPDIR (xcrun_db) are then kept in its .tmp
 	// folder between calls (keepTmp); TMPDIR stays private to each call.
 	Home func(workspace string) string
+	// Cache names a build and package cache folder for a workspace (by its
+	// host path), or "" for none. Unlike Home it may be shared by several
+	// workspaces (the worktrees of one repository), so a build in one starts
+	// warm in the next: GOCACHE, GOMODCACHE, the npm cache, the pnpm store,
+	// bun's install cache and pip's cache point into it (cacheEnv). The
+	// directory is created, writable, and bound at its own path; like a
+	// WriteAllow folder it is never "/" or the user's home. A host shares one
+	// only between workspaces that may already change each other's builds.
+	Cache func(workspace string) string
 }
 
 // Sandbox is the os backend. The zero value is not usable; use New.
@@ -494,8 +503,13 @@ func (s *Sandbox) prepare(req agentcore.SandboxExec) (*launch, error) {
 		// Read-only and no home of its own: the private tmp, which it can write.
 		home, homeInside = p.Tmp, tmpInside(p.Tmp)
 	}
+	cache, err := s.cacheDir(homeKey, &p)
+	if err != nil {
+		return nil, err
+	}
 	env := sandboxEnv(req.Env, p, workdir)
 	env[callEnv] = l.token
+	cacheEnv(env, cache)
 	if home != hostWorkdir {
 		env["HOME"] = homeInside
 		homeCaches(env, homeInside)
