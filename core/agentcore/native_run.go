@@ -286,7 +286,7 @@ func (a *Agent) runNative(ctx context.Context, input NativeRun) (result RunResul
 	if err != nil {
 		return result, err
 	}
-	turnRetry := &failedTurnRetry{policy: a.retry}
+	turnRetry := &failedTurnRetry{policy: a.retry, ladder: ladder, candidates: len(provider.Candidates)}
 	account := func(outcome ai.AttemptOutcome) {
 		if usage, err := ai.ProjectMessageUsage(outcome.Message()); err == nil && usage != nil {
 			result.Usage = result.Usage.Add(*usage)

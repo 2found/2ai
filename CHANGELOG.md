@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.6 — 2026-12-20
+
+Baseline: v0.5.5. Additive API (`FallbackLadder.Skip`); one behavior change: a turn retried after its provider stopped answering starts on the next fallback rung.
+
+- **A turn whose provider stopped answering is asked again on the next rung.** v0.5.4 cuts a stalled stream and the turn retry asks again, but a stream cut after its reasoning had begun is committed, so the fallback ladder could not move past it, and the retried turn started on the same rung. Live on 2026-12-19 a gateway over upstream accounts out of quota streamed a little reasoning then stalled: 59 of 106 turns on that model failed, and each failed support chat spent three idle deadlines (about 7 minutes) on the one rung while three fallbacks stood ready. The turn retry now calls `FallbackLadder.Skip` for a `provider_no_response` failure, so the retried turn, and later requests on a shared ladder, start on the next rung; the ladder's recovery probe returns to the primary after `RecoverAfter` or `RecoverAfterSuccesses` as before. A severed connection (`provider_transport`) keeps its rung, and the last rung has nowhere to go.
+
 ## 0.5.5 — 2026-12-19
 
 Baseline: v0.5.4. Additive API (`osbox.Options.Cache`, `sandbox.WithReadLineCap`); one behavior change: a workspace with a separate home keeps its toolchain lookup caches (`xcrun_db`) in `<home>/.tmp` between calls; `TMPDIR` stays private to each call.

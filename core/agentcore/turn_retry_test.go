@@ -3,6 +3,7 @@ package agentcore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -120,5 +121,35 @@ func TestFailedTurnIsNotRetriedAfterCancel(t *testing.T) {
 	_, _ = agent.Prompt(ctx, "go")
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Fatalf("requests = %d, want 1 after cancel", got)
+	}
+}
+
+// A turn whose provider stopped answering after its reasoning began is asked
+// again from the next rung: a gateway over an upstream out of quota stalled
+// each retry of a reader's live chat for a whole idle deadline on the same
+// rung. A broken connection (provider_transport) keeps the rung.
+func TestStalledTurnIsAskedAgainOnTheNextRung(t *testing.T) {
+	message := &ai.Message{Role: "assistant", StopReason: "error", Content: ai.BlockContent(ai.ContentBlock{Type: "thinking", Thinking: "planning"})}
+	for _, tc := range []struct {
+		kind string
+		want int
+	}{{ai.FailureKindNoResponse, 1}, {"provider_transport", 0}} {
+		ladder := &ai.FallbackLadder{}
+		r := &failedTurnRetry{policy: *fastRetry(), ladder: ladder, candidates: 3}
+		r.observe(ai.FallbackAttempt{Rung: 0, Outcome: ai.AttemptOutcome{Committed: true}, Failure: errors.New("stalled"), FailureKind: tc.kind})
+		if !r.retry(context.Background(), message) {
+			t.Fatalf("%s: the turn was not requested again", tc.kind)
+		}
+		if got := ladder.Rung(); got != tc.want {
+			t.Fatalf("%s: next request starts on rung %d, want %d", tc.kind, got, tc.want)
+		}
+	}
+	// The last rung has nowhere to go: the retry stays on it.
+	ladder := &ai.FallbackLadder{}
+	ladder.Resume(2)
+	r := &failedTurnRetry{policy: *fastRetry(), ladder: ladder, candidates: 3}
+	r.observe(ai.FallbackAttempt{Rung: 2, Outcome: ai.AttemptOutcome{Committed: true}, Failure: errors.New("stalled"), FailureKind: ai.FailureKindNoResponse})
+	if !r.retry(context.Background(), message) || ladder.Rung() != 2 {
+		t.Fatalf("last rung: rung %d, want 2", ladder.Rung())
 	}
 }

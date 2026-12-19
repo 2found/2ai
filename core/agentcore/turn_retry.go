@@ -21,10 +21,16 @@ import (
 // thinking or a half-streamed tool call). Visible text would be followed by a
 // second answer, so such a turn still ends the run. The errored message stays
 // in the transcript, where every provider conversion skips it.
+//
+// A turn whose provider stopped answering (provider_no_response) is requested
+// again from the next rung of the ladder, when there is one: the same rung
+// would most likely stall again.
 type failedTurnRetry struct {
-	policy RetryPolicy
-	used   int
-	last   ai.FallbackAttempt
+	policy     RetryPolicy
+	ladder     *ai.FallbackLadder
+	candidates int
+	used       int
+	last       ai.FallbackAttempt
 }
 
 // observe records the request attempt that decided the turn's outcome.
@@ -49,6 +55,9 @@ func (r *failedTurnRetry) retry(ctx context.Context, message *ai.Message) bool {
 		}
 	}
 	r.used++
+	if attempt.FailureKind == ai.FailureKindNoResponse && r.ladder != nil {
+		r.ladder.Skip(attempt.Rung, r.candidates)
+	}
 	delay := r.policy.Normalized().BaseDelay << (r.used - 1)
 	if max := r.policy.Normalized().MaxDelay; max > 0 && delay > max {
 		delay = max

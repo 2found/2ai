@@ -66,6 +66,23 @@ func (l *FallbackLadder) Bind(request FallbackRequest) FallbackRequest {
 	return request
 }
 
+// Skip moves later requests past rung when requests start there and a lower
+// rung exists, and reports whether it moved. A host calls it when a rung's
+// stream stopped answering after its output began: the fallback ladder cannot
+// move past a committed attempt, so the turn is requested again, and starting
+// it on the rung that just stalled costs another whole idle deadline (a
+// gateway over a provider out of quota stalled every retry of a reader's live
+// chat for two minutes). The recovery probe returns to the rung later.
+func (l *FallbackLadder) Skip(rung, candidates int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if rung != l.rung || rung+1 >= candidates {
+		return false
+	}
+	l.move(rung + 1)
+	return true
+}
+
 func (l *FallbackLadder) due() bool {
 	after, successes := l.RecoverAfter, l.RecoverAfterSuccesses
 	if after <= 0 {
