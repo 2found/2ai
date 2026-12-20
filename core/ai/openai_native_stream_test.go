@@ -114,7 +114,11 @@ func TestPiOpenAICompletionsStreamOracle(t *testing.T) {
 				}
 				return value
 			}
-			if !reflect.DeepEqual(decode(actual), decode(tc.Expected)) {
+			expected := decode(tc.Expected)
+			if tc.Input.Name == "incomplete repaired tool json" {
+				expected = cutArgumentsDivergence(expected)
+			}
+			if !reflect.DeepEqual(decode(actual), expected) {
 				t.Fatalf("stream mismatch\nGo: %s\nPi: %s", actual, tc.Expected)
 			}
 			for _, event := range live {
@@ -129,6 +133,25 @@ func TestPiOpenAICompletionsStreamOracle(t *testing.T) {
 	}
 }
 
+// cutArgumentsDivergence is the one place 2ai departs from the Pi oracle.
+// Pi repairs tool arguments that never closed and ends the message with the
+// provider's finish reason, so the loop runs the call with only the keys
+// written before the cut. 2ai keeps the same repaired arguments and events but
+// ends the message as "length" (raw reason kept), so the loop runs none of the
+// calls and asks the model to send them again.
+func cutArgumentsDivergence(expected any) any {
+	root := expected.(map[string]any)
+	root["result"].(map[string]any)["stopReason"] = "length"
+	for _, raw := range root["events"].([]any) {
+		event := raw.(map[string]any)
+		if event["type"] == "done" {
+			event["reason"] = "length"
+			event["message"].(map[string]any)["stopReason"] = "length"
+		}
+	}
+	return expected
+}
+
 func TestCompletionsStreamConcurrentSnapshots(t *testing.T) {
 	stream := NewAssistantMessageEventStream()
 	acc := newCompletionsAccumulator(completionsModel{ID: "test"}, OpenAICompletionsCompat{SupportsFinishReason: true}, nil, stream, 100)
@@ -138,7 +161,12 @@ func TestCompletionsStreamConcurrentSnapshots(t *testing.T) {
 		// Grow the block array repeatedly while updating the first tool through
 		// its original index, which must continue to address the same object.
 		for i := 0; i < 100; i++ {
-			acc.chunk(json.RawMessage(fmt.Sprintf(`{"choices":[{"delta":{"tool_calls":[{"index":%d,"id":"c%d","function":{"name":"tool","arguments":"{"}}]}}]}`, i, i)))
+			// Call 0 stays open until the final chunk; the others are complete.
+			args := "{}"
+			if i == 0 {
+				args = "{"
+			}
+			acc.chunk(json.RawMessage(fmt.Sprintf(`{"choices":[{"delta":{"tool_calls":[{"index":%d,"id":"c%d","function":{"name":"tool","arguments":%q}}]}}]}`, i, i, args)))
 			acc.chunk(json.RawMessage(`{"choices":[{"delta":{"content":"x","tool_calls":[{"index":0,"function":{"arguments":" "}}]}}]}`))
 		}
 		acc.chunk(json.RawMessage(`{"choices":[{"finish_reason":"tool_calls","delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}`))

@@ -361,6 +361,7 @@ func (a *completionsAccumulator) finish(ctx context.Context) {
 		if a.ended {
 			return
 		}
+		cut := false
 		for i, block := range a.output.Content.Blocks.Values() {
 			switch block.Type {
 			case "text":
@@ -379,7 +380,9 @@ func (a *completionsAccumulator) finish(ctx context.Context) {
 						a.publish(AssistantMessageEvent{Type: "toolcall_delta", ContentIndex: i, Delta: *delta})
 					}
 				} else {
-					block.Arguments = jscompat.ParseStreamingJSON(samplingString(block.Extra["partialArgs"]))
+					partial := samplingString(block.Extra["partialArgs"])
+					cut = cut || toolArgumentsCut(partial)
+					block.Arguments = jscompat.ParseStreamingJSON(partial)
 				}
 				a.clean(block)
 				a.publish(AssistantMessageEvent{Type: "toolcall_end", ContentIndex: i, ToolCall: block})
@@ -397,6 +400,14 @@ func (a *completionsAccumulator) finish(ctx context.Context) {
 					break
 				}
 			}
+		}
+		// A call whose arguments never closed was cut off, whatever finish
+		// reason the provider (or a gateway in front of it) reported. Its
+		// repaired arguments hold only the keys written before the cut, so
+		// the response is truncated: the loop runs none of its calls and asks
+		// the model to send them again (engine executeBatch).
+		if cut && (a.output.StopReason == "toolUse" || a.output.StopReason == "stop") {
+			a.output.StopReason = "length"
 		}
 		if a.output.StopReason == "error" {
 			message := "Provider returned an error stop reason"

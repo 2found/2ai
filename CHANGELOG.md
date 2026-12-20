@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Baseline: v0.5.6. No API change; one behavior change: an OpenAI Completions response whose tool-call arguments never closed ends as `length`.
+
+- **A tool call whose arguments were cut is never run with repaired arguments.** At the end of a Completions stream, `jscompat.ParseStreamingJSON` repairs arguments that never closed by keeping only the keys written before the cut. When the provider or a gateway in front of it still reported `tool_calls` or `stop`, the loop ran that call. Models write required keys first, so the call arrived with only those keys and failed on the rest. Live on 2026-12-20, a Soot librarian on a deepseek fallback had `data-pool_write` answer "pool is required" nine times (only `action` and `request_id` arrived), and `task update` answered "not found" for a task that exists. Such a response now ends as `length`, with `rawStopReason` kept. The loop runs none of its calls and tells the model to send them again with complete arguments (`executeBatch`, as for a real `length`). The repaired arguments and every stream event are unchanged. Pi runs the repaired call; the `incomplete repaired tool json` oracle case now records this one divergence. The Anthropic and Responses streams still use Pi's behavior.
+
 ## 0.5.6 — 2026-12-20
 
 Baseline: v0.5.5. Additive API (`FallbackLadder.Skip`); one behavior change: a turn retried after its provider stopped answering starts on the next fallback rung.
