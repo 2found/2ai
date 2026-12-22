@@ -3,6 +3,7 @@ package osbox
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -20,12 +21,15 @@ func TestTmpdirKeepsLookupCachesInASeparateHome(t *testing.T) {
 	if first.ExitCode != 0 || first.Stdout == "" || within(first.Stdout, f.home) {
 		t.Fatalf("TMPDIR = %q (exit %d, stderr %s), want a private tmp", first.Stdout, first.ExitCode, first.Stderr)
 	}
-	if _, err := os.Stat(first.Stdout); !os.IsNotExist(err) {
+	// On Linux every call sees its private tmp at /tmp, which says nothing about
+	// the host folder behind it: there the second call's listing is the proof.
+	hostPath := runtime.GOOS != "linux"
+	if _, err := os.Stat(first.Stdout); hostPath && !os.IsNotExist(err) {
 		t.Fatalf("the private tmp outlived its call: %v", err)
 	}
 	second := run(t, sb, f.shell(`printf '%s|' "$TMPDIR"; cat "$TMPDIR/xcrun_db"; ls "$TMPDIR"`))
 	dir, rest, _ := strings.Cut(second.Stdout, "|")
-	if second.ExitCode != 0 || dir == first.Stdout || !strings.HasPrefix(rest, "db\n") || strings.Contains(rest, "go-build1") {
+	if second.ExitCode != 0 || hostPath && dir == first.Stdout || !strings.HasPrefix(rest, "db\n") || strings.Contains(rest, "go-build1") {
 		t.Fatalf("second call: exit %d stdout=%q stderr=%s", second.ExitCode, second.Stdout, second.Stderr)
 	}
 	kept, _ := os.ReadDir(filepath.Join(f.home, ".tmp"))

@@ -86,6 +86,9 @@ func TestContextWindowForCurrentFamilies(t *testing.T) {
 		{"openai", "gpt-daybreak-red-latest", 400_000},
 		{"google", "gemma-4-E4B-it", 131_072},
 		{"", "qwen3.7-plus", 1_000_000},
+		{"", "glm-5.4", 1_000_000},
+		{"", "minimax-m4", 1_000_000},
+		{"opencode-zen", "nemotron-3.5-super-vl", 262_144},
 	}
 	for _, c := range cases {
 		if got := ContextWindowFor(c.vendor, c.model); got != c.want {
@@ -108,6 +111,8 @@ func TestContextWindowForVendorOverrides(t *testing.T) {
 		{VendorGoogleAntigravity, "claude-opus-5-5", 1_000_000},
 		{VendorOpenAICodex, "gpt-6-sol", 272_000},
 		{VendorOpenAICodex, "gpt-6.1-sol", 500_000},
+		{VendorOpenAICodex, "gpt-6.2-sol", 500_000},
+		{VendorOpenAICodex, "gpt-6.2-astra", 272_000},
 		{VendorOpenAICodex, "gpt-5.6-luna", 1_000_000},
 		{VendorOpenAICodex, "o3", 200_000},
 		{"OpenAI-Codex", "gpt-6-sol", 272_000},

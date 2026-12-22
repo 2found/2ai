@@ -72,7 +72,7 @@ var contextWindows = map[string]int{
 	"grok-":  131_072,
 	"grok-4": 256_000,
 
-	// The entries below come from oh-my-pi's model catalog (2026-11-17): the
+	// The entries below come from oh-my-pi's model catalog (2026-12-22): the
 	// window the model's maker serves, the smaller where its own plans differ.
 	// A vendor that serves a model with another window has its own table
 	// (vendorContextWindows); a router reports its own through discovery.
@@ -138,11 +138,13 @@ var contextWindows = map[string]int{
 	"glm-5.2":            1_000_000,
 	"glm-5.3":            1_000_000,
 	"glm-5.3-flash-free": 200_000,
+	"glm-5.4":            1_000_000,
 
 	"minimax-m2":      204_800,
 	"minimax-m3":      512_000,
 	"minimax-m3-free": 200_000,
 	"minimax-m3.1":    1_000_000,
+	"minimax-m4":      1_000_000,
 
 	// Alibaba serves 1M, but both OpenCode gateways serve 262k, and a router
 	// reached as an OpenAI-compatible vendor has no table of its own: the
@@ -169,6 +171,7 @@ var contextWindows = map[string]int{
 	"mimo-v2-omni":           262_144,
 	"nemotron-3-super":       204_800,
 	"nemotron-3.5-lightning": 262_144,
+	"nemotron-3.5-super-vl":  262_144,
 	"north-mini-code":        256_000,
 	"ring-":                  262_000,
 	"trinity-large":          131_072,
@@ -209,6 +212,7 @@ var vendorContextWindows = map[string]map[string]int{
 		"gpt-5.6":      1_000_000,
 		"gpt-6":        272_000,
 		"gpt-6.1":      500_000,
+		"gpt-6.2-sol":  500_000,
 		"gpt-daybreak": 272_000,
 	},
 }

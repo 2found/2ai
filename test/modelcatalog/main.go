@@ -1,5 +1,5 @@
 // Command modelcatalog compares 2ai's model tables (core/ai/window.go,
-// core/ai/model_efforts.go) with oh-my-pi's model catalog and prints every
+// core/ai/model_efforts.go, core/ai/model_pricing.go) with oh-my-pi's model catalog and prints every
 // difference worth a decision. It changes nothing; the model-catalog skill
 // (.claude/skills/model-catalog) says how to act on what it prints.
 //
@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/2found/2ai/core/ai"
+	"github.com/2found/2ai/core/ai/protocol"
 )
 
 const defaultCatalog = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/catalog/src/models.json"
@@ -51,7 +53,12 @@ type model struct {
 	Efforts      []string
 	Reasons      bool
 	Threshold    int
+	// Price is USD per 1M input, output and cache-read tokens; nil without one.
+	Price []float64
 }
+
+// listPriced are the providers whose list prices 2ai carries (DefaultPricing).
+var listPriced = []string{"anthropic", "openai", "google", "deepseek"}
 
 func main() {
 	src := flag.String("catalog", defaultCatalog, "packed catalog: a URL or a file")
@@ -124,6 +131,7 @@ func models(catalog map[string]map[string]map[string]any) []model {
 				if long, ok := cost["longContext"].(map[string]any); ok {
 					x.Threshold = number(long["inputThreshold"])
 				}
+				x.Price = rates(cost)
 			}
 			out = append(out, x)
 		}
@@ -138,7 +146,7 @@ func models(catalog map[string]map[string]map[string]any) []model {
 }
 
 func report(all []model) {
-	var risk, unknown, window, efforts, price []string
+	var risk, unknown, window, efforts, price, list []string
 	for _, m := range all {
 		for _, vendor := range vendors[m.Provider] {
 			got := ai.ContextWindowFor(vendor, m.ID)
@@ -150,6 +158,9 @@ func report(all []model) {
 			case m.Window > 0 && got*10 < m.Window*9 && vendor != ai.VendorClaudeCode:
 				window = append(window, fmt.Sprintf("%s\t%s\t2ai %s, catalog %s", vendor, m.ID, k(got), k(m.Window)))
 			}
+		}
+		if line := priceDiff(m); line != "" {
+			list = append(list, line)
 		}
 		if !slices.Contains(makers, m.Provider) {
 			continue
@@ -173,7 +184,46 @@ func report(all []model) {
 	section("Unknown to 2ai (add the family)", unknown)
 	section("Effort levels differ from the maker's", efforts)
 	section("Long-context price step differs", price)
+	section("List price differs (check the vendor's own price page, it wins)", list)
 	section("Window under 90% of the catalog's (check: a vendor table or a smaller serving vendor may explain it)", window)
+}
+
+// rates are a catalog cost's input, output and cache-read prices, or nil for
+// a model it does not price.
+func rates(cost map[string]any) []float64 {
+	out := make([]float64, 3)
+	for i, key := range []string{"input", "output", "cacheRead"} {
+		out[i], _ = cost[key].(float64)
+	}
+	if out[0] == 0 && out[1] == 0 {
+		return nil
+	}
+	return out
+}
+
+// priceDiff compares a first-party model's list price with 2ai's. A catalog
+// cache-read price of 0 is one it does not know, so it is not compared.
+func priceDiff(m model) string {
+	if m.Price == nil || !slices.Contains(listPriced, m.Provider) {
+		return ""
+	}
+	pricing := ai.DefaultPricing()
+	const million = 1_000_000
+	in, known := pricing.Cost(m.ID, protocol.Usage{InputTokens: million})
+	if !known {
+		return fmt.Sprintf("%s\t%s\t2ai unpriced, catalog %v", m.Provider, m.ID, m.Price)
+	}
+	out, _ := pricing.Cost(m.ID, protocol.Usage{OutputTokens: million})
+	read, _ := pricing.Cost(m.ID, protocol.Usage{CacheReadTokens: million})
+	if m.Price[2] == 0 {
+		read = 0
+	}
+	for i, got := range []float64{in, out, read} {
+		if math.Abs(got-m.Price[i]) > 1e-6 {
+			return fmt.Sprintf("%s\t%s\t2ai [%.4g %.4g %.4g], catalog %v", m.Provider, m.ID, in, out, read, m.Price)
+		}
+	}
+	return ""
 }
 
 func section(title string, lines []string) {

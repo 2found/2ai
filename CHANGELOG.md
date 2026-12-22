@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.7 — 2026-12-22
 
-Baseline: v0.5.6. No API change; one behavior change: an OpenAI Completions response whose tool-call arguments never closed ends as `length`.
+Baseline: v0.5.6. Additive API (`ModelPrice.LongContext`, `LongContextPrice`); two behavior changes: a later model version is never priced by its family's entry, and an OpenAI Completions response whose tool-call arguments never closed ends as `length`.
+
+- **List prices are current, and a new version is never priced as an old one.** `DefaultPricing` had no GPT-5 or GPT-6 and nothing past Gemini 2.5, so those runs were unpriced. Claude 5.5 and 5.6 matched the `claude-opus-5` and `claude-sonnet-5` prefixes and were billed at the older, higher rates: a cached token of Opus 5.6 counted 2.5 times its price, one of Sonnet 5.6 three times. The table now follows the price pages of OpenAI, Anthropic, Google and DeepSeek as of 2026-12-22, cache-read rates included (GPT-4o and GPT-4.1 cached input was under-counted). A family key still prices dated and suffixed variants, but an unlisted later version (`claude-opus-5-7`) is unpriced rather than wrong.
+- **A request past a model's long-context threshold is priced at the rate it bills.** `ModelPrice.LongContext` holds that rate and the native client applies it per request: GPT-5.4 and later above 272k input, Gemini 3 and 3.1 Pro above 200k, Claude Haiku 5.5 above 100k (five times its price). `Pricing.Cost` takes a usage that may sum many requests, so it stays at the base rates.
+- **Model tables follow the 2026-12-22 catalog.** GLM-5.4 and MiniMax M4 have their 1M windows and effort levels, a Codex login serves GPT-6.2 Sol with 500k instead of 272k, Nemotron 3.5 Super VL is summarized before 262k, and Gemini Neon and Helium take `xhigh`. `go run ./test/modelcatalog` now compares list prices too.
 
 - **A tool call whose arguments were cut is never run with repaired arguments.** At the end of a Completions stream, `jscompat.ParseStreamingJSON` repairs arguments that never closed by keeping only the keys written before the cut. When the provider or a gateway in front of it still reported `tool_calls` or `stop`, the loop ran that call. Models write required keys first, so the call arrived with only those keys and failed on the rest. Live on 2026-12-20, a Soot librarian on a deepseek fallback had `data-pool_write` answer "pool is required" nine times (only `action` and `request_id` arrived), and `task update` answered "not found" for a task that exists. Such a response now ends as `length`, with `rawStopReason` kept. The loop runs none of its calls and tells the model to send them again with complete arguments (`executeBatch`, as for a real `length`). The repaired arguments and every stream event are unchanged. Pi runs the repaired call; the `incomplete repaired tool json` oracle case now records this one divergence. The Anthropic and Responses streams still use Pi's behavior.
 

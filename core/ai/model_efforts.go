@@ -10,7 +10,7 @@ import (
 // own list says nothing: the effort levels each family serves and the input
 // size past which it bills more. A vendor that reports either takes over (see
 // Model). Sources: oh-my-pi's model catalog (packages/catalog/src/models.json,
-// 2026-11-17), as the model's maker serves it, and the vendors' price lists. The
+// 2026-12-22), as the model's maker serves it, and the vendors' price lists. The
 // model-catalog skill (.claude/skills/model-catalog) keeps them current.
 
 // ReasoningEffortLevels are the reasoning efforts a host may ask for, weakest
@@ -70,6 +70,8 @@ var reasoningEfforts = map[string][]string{
 	"gemini-3.8":        effortsLowToHigh,
 	"gemini-4":          effortsLowToHigh,
 	"gemini-4-hydrogen": effortsLowToXHigh,
+	"gemini-4-neon":     effortsLowToXHigh,
+	"gemini-helium":     effortsMinimalToXHigh,
 	"gemini-flash-":     effortsMinimalToHigh,
 	"gemini-pro-":       effortsMinimalToHigh,
 	"gemma-4":           {"high"},
@@ -102,10 +104,12 @@ var reasoningEfforts = map[string][]string{
 	"glm-5":   effortsMinimalToXHigh,
 	"glm-5.2": {"high", "max"},
 	"glm-5.3": effortsLowHighMax,
+	"glm-5.4": effortsLowHighMax,
 
 	"minimax-m2":   effortsLowToHigh,
 	"minimax-m3":   effortsLowToHigh,
 	"minimax-m3.1": effortsLowToMax,
+	"minimax-m4":   effortsLowToMax,
 
 	"qwen3.5":       effortsMinimalToHigh,
 	"qwen3.6":       effortsMinimalToHigh,

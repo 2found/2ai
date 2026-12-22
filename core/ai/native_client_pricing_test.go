@@ -118,3 +118,30 @@ func TestGeminiRequestCarriesNoStore(t *testing.T) {
 		t.Fatalf("a Gemini request must not carry store: %s", body)
 	}
 }
+
+// A request whose whole input, cache included, passes the model's threshold is
+// priced at the long-context rates; one at the threshold is not.
+func TestNativeCandidateCarriesTheLongContextPrice(t *testing.T) {
+	client, err := NewNativeClient(ClientSpec{Name: "anthropic", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := client.Candidate("claude-haiku-5-5", 128000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata struct{ Cost completionsCost }
+	if err := json.Unmarshal(candidate.Model, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ input, read, want float64 }{
+		{10_000, 90_000, 10_000*0.10/1e6 + 90_000*0.01/1e6 + 1_000*0.50/1e6},
+		{10_001, 90_000, 10_001*0.50/1e6 + 90_000*0.05/1e6 + 1_000*2.50/1e6},
+	} {
+		usage := &Usage{Input: c.input, CacheRead: c.read, Output: 1_000}
+		calculateNativeUsageCost(metadata.Cost, usage)
+		if math.Abs(usage.Cost.Total-c.want) > 1e-12 || !usage.Observation.PricingObserved {
+			t.Errorf("input %v + cache %v: cost %v (%+v), want %v", c.input, c.read, usage.Cost.Total, usage.Observation, c.want)
+		}
+	}
+}
