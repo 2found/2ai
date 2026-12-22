@@ -2,6 +2,10 @@
 
 **Nền tảng AI cho hệ thống cần model, công cụ và agent.**
 
+> **Repo này đã đóng băng.** Việc phát triển ở đây đã dừng, v0.5.7 là bản phát
+> hành cuối. Các tag đã phát hành vẫn tải được bằng `go get`; không nhận issue
+> hay pull request mới.
+
 [English](README.md) · [Tiếng Việt](README.vi.md) · [2found](https://2found.dev)
 
 2ai là thư viện Go để xây ứng dụng AI trên cùng hợp đồng provider, vòng lặp

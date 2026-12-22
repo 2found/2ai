@@ -2,6 +2,10 @@
 
 **AI foundation for systems that need models, tools and agents.**
 
+> **This repository is frozen.** Development here has ended and v0.5.7 is the
+> last release. Published tags stay available to `go get`; issues and pull
+> requests are closed.
+
 [English](README.md) · [Tiếng Việt](README.vi.md) · [2found](https://2found.dev)
 
 2ai is a Go library for building AI applications with shared provider contracts,
